@@ -6,11 +6,14 @@
  * APP_MODE (set below, or -DAPP_MODE=n in MPLAB X: Project Properties > xc16-gcc > Preprocessing):
  *   0: regular function: gesture library, classify each window, show its icon on the matrix
  *   1: DEBUG 8x8 RGB LED: colour fills, then one pixel walking 0..63 (checks wiring, order, colour)
- *   2: DEBUG accelerometer: drain the LIS3DH, print "x,y,z" per sample on UART1 (115200), "TAP" on a
- *      double tap; RB4 (pin 11) is high during each I2C drain, for the logic analyser
+ *   2: DEBUG accelerometer: drain the MPU6050, print "x,y,z" per sample on UART1 (115200), "TAP" on a
+ *      double tap (software detector tap.c); RB4 (pin 11) is high during each I2C drain, for the logic analyser.
+ *      If no MPU6050 answers, prints "NO MPU6050 WHO=0xNN" (the WHO_AM_I seen: 00 = nothing on the bus,
+ *      70/72/98 = a clone chip) and blinks the error code 2.
  *   3: DEBUG LED + accelerometer: gravity-zeroed level. At start-up (hold still ~0.5 s) the resting reading
  *      is taken as zero, so the blob sits in the centre at rest. X moves it left -> right, Y top -> bottom,
  *      Z (change from rest) sets its size and colour like a heat map: blue (-Z) / green (rest) / red (+Z).
+ *      Also prints "x,y,z" per sample and "TAP" on UART1 like mode 2.
  *      Double tap = re-zero (brief white flash). Marble style: rolls downhill, lags behind a push
  *      (LED_FLIP_X / LED_FLIP_Y, see the ORIENTATION note below).
  *
@@ -19,10 +22,12 @@
  *
  * HC06_SET_115200 = 1: at boot, send "AT+BAUD8" at 9600 baud to switch a factory HC-06 to 115200, then run the
  * selected mode. Flash it ONCE with the HC-06 NOT connected over Bluetooth (LED blinking), then set it back to 0.
+ * UART_TEST_9600 = 1 (diagnostic): run UART1 at 9600 instead of 115200 after boot. If text then appears, the HC-06
+ * is still at its factory 9600 baud and needs the HC06_SET_115200 step above.
  *
  * Debug pin RB4 (pin 11): toggles on every frame in mode 1; in modes 2 and 3 it is high during each I2C drain
  * (mode 3 also toggles it per frame, so use mode 2 for clean drain timing); see board_error_blink codes in board.h
- * (2 blinks = LIS3DH not found).
+ * (2 blinks = MPU6050 not found).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,7 +45,8 @@
 #if (APP_MODE == 2) || (APP_MODE == 3)
 #include "board_axes.h"
 #include "gesture_port.h"
-#include "lis3dh.h"
+#include "mpu6050.h"
+#include "tap.h"
 #endif
 #if (APP_MODE == 0) || (APP_MODE == 4)
 #include "gesture.h"
@@ -48,7 +54,11 @@
 #endif
 
 #ifndef HC06_SET_115200
-#define HC06_SET_115200 1
+#define HC06_SET_115200 0
+#endif
+/** 1 = run UART1 at 9600 instead of 115200 (diagnostic: text appears only if the HC-06 is still at 9600). */
+#ifndef UART_TEST_9600
+#define UART_TEST_9600 0
 #endif
 
 /** WS2812 wire bytes for one frame (display_render output). */
@@ -92,9 +102,15 @@ static void fill(uint8_t r, uint8_t g, uint8_t b)
 
 #if (APP_MODE == 2) || (APP_MODE == 3)
 /** Sensor-to-wand axis table (identity until BENCH C-8). */
-static const lis3dh_axes_t s_axes = LIS3DH_BOARD_AXES;
+static const board_axes_t s_axes = BOARD_AXES;
+/** Software double-tap detector (the MPU6050 has no click engine). */
+static tap_t s_tap;
+/** Set by on_sample when tap_feed reports a double tap; read and cleared by sensor_service. */
+static bool s_tapped;
 /** Latest sample seen by the drain callback, wand frame, 2 mg/LSB at +-4 g. */
 static int16_t s_last[3];
+/** board_millis() of the latest sample (sensor watchdog in sensor_service). */
+static uint16_t s_sample_ms;
 
 #if APP_MODE == 3
 /** Samples averaged for the resting (gravity) baseline: 32 at 100 Hz = 0.32 s. */
@@ -109,10 +125,11 @@ static int16_t s_last[3];
  * ORIENTATION MATTERS. Bench-verified 2026-11-18 (Hadi) with LED_FLIP_X = 0, LED_FLIP_Y = 1: both axes are
  * "marble on a tray" style. Tilt the board and the blob rolls DOWNHILL; push the board and the blob LAGS
  * behind (moves opposite to the push, then settles back to centre). Freefall shows a big blue blob (Z reads 0 g).
- * These two flags only hold for the LIS3DH breakout and the 8x8 matrix mounted the way they were on that
- * breadboard. If either one is rotated or remounted, redo the tilt test (slow tilt: blob must roll downhill on
- * each axis; flip the axis that goes uphill). The flags fix the display only; the gesture pipeline uses the
- * sensor axes through LIS3DH_BOARD_AXES (board_axes.h, BENCH C-8), which this test does not set.
+ * These two flags were verified with the LIS3DH breakout and the 8x8 matrix mounted the way they were on that
+ * breadboard. The MPU6050 (SEN0142) has its own axis directions: REDO the tilt test after the swap, and whenever
+ * either board is rotated or remounted (slow tilt: blob must roll downhill on each axis; flip the axis that goes
+ * uphill). The flags fix the display only; the gesture pipeline uses the sensor axes through BOARD_AXES
+ * (board_axes.h, BENCH C-8), which this test does not set.
  */
 #ifndef LED_FLIP_X
 #define LED_FLIP_X 0
@@ -255,7 +272,7 @@ static void level_draw(bool flash)
 }
 #endif
 
-#if APP_MODE == 2
+#if (APP_MODE == 2) || (APP_MODE == 3)
 /**
  * Write a signed decimal number into buf (no printf on the target, C7).
  * @param v   value to format
@@ -287,7 +304,8 @@ static uint8_t fmt_i16(int16_t v, uint8_t *buf)
 #endif
 
 /**
- * lis3dh_drain callback: keeps the latest sample; in mode 2 also prints it as "x,y,z\r\n" if the TX ring has room.
+ * mpu6050_drain callback: keeps the latest sample, feeds the tap detector; in modes 2 and 3 also prints it as
+ * "x,y,z\r\n" if the TX ring has room.
  * @param s   one sample, wand frame
  * @param ctx unused
  */
@@ -297,10 +315,14 @@ static void on_sample(const int16_t s[3], void *ctx)
     s_last[0] = s[0];
     s_last[1] = s[1];
     s_last[2] = s[2];
+    s_sample_ms = board_millis();
+    if (tap_feed(&s_tap, s)) {
+        s_tapped = true;
+    }
 #if APP_MODE == 3
     level_feed(s);
 #endif
-#if APP_MODE == 2
+#if (APP_MODE == 2) || (APP_MODE == 3)
     {
         uint8_t line[24];
         uint8_t n = 0U;
@@ -319,7 +341,10 @@ static void on_sample(const int16_t s[3], void *ctx)
 }
 
 /**
- * Drain the sensor when INT1 fired or every 50 ms (backstop), and poll the latched click (no INT2, TODO T-1).
+ * Drain the sensor every 50 ms (or at once when INT0 = MPU6050 FIFO overflow fired); the double tap comes from
+ * the tap detector in on_sample. Watchdog: if no sample arrived for 300 ms (at 100 Hz there should be 30), the
+ * MPU6050 has probably reset (supply dip: it powers up asleep, PWR_MGMT_1 = 0x40, with the FIFO off), so re-run
+ * mpu6050_init and print "REINIT" (or "REINIT FAIL") on UART1.
  * @return true if a double tap was seen on this call
  */
 static bool sensor_service(void)
@@ -335,13 +360,48 @@ static bool sensor_service(void)
     last_ms = now;
     board_debug_pin(true);             /* RB4 high: I2C drain in progress (logic analyser marker) */
     while (more) {
-        if (lis3dh_drain(on_sample, NULL, NULL, &more) < 0) {
+        if (mpu6050_drain(on_sample, NULL, NULL, &more) < 0) {
             more = false;
         }
     }
-    tap = (lis3dh_read_click() == 1);
+    tap = s_tapped;
+    s_tapped = false;
+    if ((uint16_t)(board_millis() - s_sample_ms) >= 300U) {
+        static const uint8_t ok_msg[8] = {'R', 'E', 'I', 'N', 'I', 'T', '\r', '\n'};
+        static const uint8_t fail_msg[13] = {'R', 'E', 'I', 'N', 'I', 'T', ' ', 'F', 'A', 'I', 'L', '\r', '\n'};
+        bool ok = (mpu6050_init(&s_axes) == MPU6050_OK);
+        s_sample_ms = board_millis();  /* give the re-initialised sensor another 300 ms */
+        if (ok && port_tx_room() >= 8U) {
+            port_tx_write(ok_msg, 8U);
+        } else if (!ok && port_tx_room() >= 13U) {
+            port_tx_write(fail_msg, 13U);
+        }
+    }
     board_debug_pin(false);
     return tap;
+}
+
+/**
+ * Start the sensor for modes 2 and 3. If no MPU6050 answers, queue "NO MPU6050 WHO=0xNN\r\n" on UART1 (the TX
+ * interrupt keeps sending while the error blink runs) and blink the error code 2 forever.
+ */
+static void sensor_start(void)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    uint8_t msg[22] = {'N', 'O', ' ', 'M', 'P', 'U', '6', '0', '5', '0', ' ', 'W', 'H', 'O', '=', '0', 'x',
+                       '0', '0', '\r', '\n', 0U};
+    tap_init(&s_tap);
+    s_tapped = false;
+    if (mpu6050_init(&s_axes) != MPU6050_OK) {
+        uint8_t who = mpu6050_who_am_i();
+        msg[17] = (uint8_t)hex[(uint8_t)(who >> 4)];
+        msg[18] = (uint8_t)hex[(uint8_t)(who & 0x0FU)];
+        if (port_tx_room() >= 21U) {
+            port_tx_write(msg, 21U);
+        }
+        board_error_blink(2);
+    }
+    s_sample_ms = board_millis();     /* sensor watchdog starts now, not at 0 (review GLUE-1R F2) */
 }
 
 #endif /* APP_MODE 2 || 3 */
@@ -406,7 +466,6 @@ static void hc06_set_115200(void)
 int main(void)
 {
     board_init();
-    IEC1bits.INT1IE = 0;               /* INT1IE = 0: INT1 (RB12) off; LIS3DH breakout has no INT2, pin floats (TODO T-1) */
     ws2812_init();
     display_clear();
     while (!show_frame()) {
@@ -414,6 +473,9 @@ int main(void)
     }
 #if HC06_SET_115200
     hc06_set_115200();
+#endif
+#if UART_TEST_9600
+    U1BRG = 416;                       /* U1BRG = 416: 16e6 / (4 * 417) = 9592 baud, HC-06 factory rate (diagnostic) */
 #endif
 
 #if APP_MODE == 0
@@ -474,9 +536,7 @@ int main(void)
     }
 
 #elif APP_MODE == 2
-    if (lis3dh_init(&s_axes) != LIS3DH_OK) {
-        board_error_blink(2);
-    }
+    sensor_start();
     {
         static const uint8_t tap_msg[5] = {'T', 'A', 'P', '\r', '\n'};
         for (;;) {
@@ -487,9 +547,7 @@ int main(void)
     }
 
 #elif APP_MODE == 3
-    if (lis3dh_init(&s_axes) != LIS3DH_OK) {
-        board_error_blink(2);
-    }
+    sensor_start();
     level_recal();
     {
         uint16_t frame_ms = board_millis();
@@ -498,6 +556,10 @@ int main(void)
 
         for (;;) {
             if (sensor_service()) {
+                static const uint8_t tap_msg3[5] = {'T', 'A', 'P', '\r', '\n'};
+                if (port_tx_room() >= 5U) {
+                    port_tx_write(tap_msg3, 5U);
+                }
                 level_recal();                  /* double tap: re-zero (hold still ~0.5 s) */
                 tap_on = true;
                 tap_ms = board_millis();

@@ -29,6 +29,20 @@
 #define TAP_WINDOW  48    /**< samples after the latency in which the second tap must start (480 ms) */
 #endif
 
+/* Range checks for overridden values (review TAP-1R F1): cnt and timer are uint8_t, the threshold is an int16_t. */
+#if (TAP_THS < 1) || (TAP_THS > 4095)
+#error "TAP_THS must be 1..4095 (|high-pass| <= 4095 counts)"
+#endif
+#if (TAP_LIMIT < 1) || (TAP_LIMIT > 254)
+#error "TAP_LIMIT must be 1..254 (cnt is uint8_t and counts to TAP_LIMIT + 1)"
+#endif
+#if (TAP_LATENCY < 1) || (TAP_LATENCY > 255)
+#error "TAP_LATENCY must be 1..255 (timer is uint8_t)"
+#endif
+#if (TAP_WINDOW < 1) || (TAP_WINDOW > 255)
+#error "TAP_WINDOW must be 1..255 (timer is uint8_t)"
+#endif
+
 /** Detector state; treat as opaque, set up with tap_init. */
 typedef struct {
     int16_t base[3];  /**< low-pass baseline per axis (high-pass = sample - base) */

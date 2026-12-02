@@ -84,7 +84,20 @@ C1.4 says the drain loops "until FSS < 16 at the re-read". `lis3dh_drain` also s
 call and reports `more`, so the main loop calls it again (keeps each call bounded; no sample is lost: the FIFO keeps
 them). Record as your decision (yes/no): "C1.4: the drain may stop after 4 bursts per call and resume on the next call."
 
+### Q8. MPU6050 swap: reset the tap detector after a data gap? (from GLUE-1R F5/F6, 2026-12-02)
+After a FIFO overflow (about 1.7 s without a drain: 1024 B at 600 B/s) `gesture.c` keeps the tap detector's high-pass baseline, so the first
+sample after the gap can look like a spike if the wand moved meanwhile. One spike is at most one tap; a double tap
+needs a second one inside 170-640 ms, so a false double tap is unlikely but possible. The fix is two lines (call
+`tap_init` in the overrun path of `gesture.c`, and in the watchdog re-init of `main.c`); the spec is silent, so it is
+your call. Record as your decision (yes/no): "Reset the tap detector whenever samples were lost (FIFO overflow or sensor re-init)."
+
+### Q9. MPU6050 swap: no sensor watchdog in modes 0 and 4 (from GLUE-1R open question 2, 2026-12-02)
+Modes 2 and 3 re-initialise the MPU6050 after 300 ms without samples. Modes 0 (gesture) and 4 (recording) go through
+`gesture.c`, which has no watchdog: if the sensor browns out and resets to sleep, the pipeline stops silently until a
+power cycle. Same as it was with the LIS3DH. Add one to `gesture_poll` (contract change C1/C5) or leave it?
+
 ## Hardware / bench (only you or the team can answer)
+- (2026-12-02) The LIS3DH items below are obsolete after the MPU6050 swap; the MPU6050 bench list is TODO.md T-4.
 - CLICK_THS bit 7 (LIR_Click) read-back: `lis3dh_init` reads back every config write; if bit 7 of CLICK_THS (0xB0) does
   not read back as written on the real part (C-7), init fails with LIS3DH_ERR_BUS every time. Check this first at bring-up.
 - S2-0b: rerun `make selftest` in `docs/agent/hadi/spikes/sim` on your Mac (XC16 + MDB).

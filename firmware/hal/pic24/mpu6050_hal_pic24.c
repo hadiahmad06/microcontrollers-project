@@ -4,7 +4,8 @@
  * @brief mpu6050_hal.h on I2C1, 400 kHz master, polled, every wait bounded (renamed from lis3dh_hal_pic24.c,
  *        same I2C code; MPU6050 swap 2026-12-02).
  *
- * UNVERIFIED: not compiled with XC16; register names from memory.
+ * Compiled with XC16 v2.10 (-Wall -Wextra, no warnings) on 2026-12-02; NOT yet run on the bench with an MPU6050.
+ * Register names checked by the XC16 build; bit meanings below are from memory.
  * Sources (from memory, page not re-read): DS39881 I2C chapter and FRM "Inter-Integrated Circuit
  * (I2C)": I2C1CON (I2CEN, SEN, RSEN, PEN, RCEN, ACKEN, ACKDT, DISSLW), I2C1STAT (TBF, RBF, TRSTAT,
  * ACKSTAT, BCL, IWCOL, I2COV), I2C1BRG = FCY/FSCL - FCY/1e7 - 1 -> 38 for 394 kHz (C6.1; C6a 3.x).

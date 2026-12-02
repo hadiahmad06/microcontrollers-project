@@ -9,7 +9,8 @@ over anything written here.
 
 | Module | Contract | What it does | Status |
 |---|---|---|---|
-| `lis3dh.c/.h` (+ `lis3dh_hal.h`, `board_axes.h`) | C1, C6.1 | Probe 0x18/0x19, register config with read-back, FIFO drain loop (bursts ≤ 16), byte assembly + axis remap, click read | host + sim16 tested on a fake sensor; needs the board's I2C1 HAL |
+| `mpu6050.c/.h` (+ `mpu6050_hal.h`, `board_axes.h`) | C1, C6.1 | MPU6050 (replaced the LIS3DH 2026-12-02): probe 0x68/0x69, register config with read-back, FIFO drain loop (bursts ≤ 16) with overflow reset, byte assembly (>> 4, 512 counts/g) + axis remap | host tested on a fake MPU6050 (sim16 half not yet run); needs the board's I2C1 HAL |
+| `tap.c/.h` | C5 Events | Software double tap (high-pass, 1.5 g, LIS3DH click timing) on every drained sample | host tested vs `test/tap/tap_ref.py` (sim16 half not yet run) |
 | `capture.c/.h` | C1 | Pre-trigger ring (P = 15), 150-sample window cut by index, overrun policy, single locked buffer | host + sim16 tested |
 | `features.c/.h` | C3 | 60 int16 features: truncated mean + isqrt energy per axis × segment | bit-exact vs `tools/features_ref.py` |
 | `mlp.c/.h` | C4 | int8 MLP 60-16-9: normalise to x8, split-multiply requant, argmax/margin; reads `gesture_model.h` | bit-exact vs `tools/infer_ref.py` |
@@ -33,7 +34,8 @@ uint8_t gesture_events(void);                             /* read-and-clear, GES
 
 ## Data path
 ```
-LIS3DH FIFO --lis3dh_drain--> sample (wand frame) --capture_push--> 150x3 window (READY)
+MPU6050 FIFO --mpu6050_drain--> sample (wand frame) --tap_feed--> double-tap event
+                                                    --capture_push--> 150x3 window (READY)
    --features_extract--> 60 int16 --mlp_forward--> x8[60], logits[9], top1, margin
    --knn_query--> nearest template --classify_decide--> class id + confidence --> icon_show / bulb
 ```
@@ -52,7 +54,8 @@ LIS3DH FIFO --lis3dh_drain--> sample (wand frame) --capture_push--> 150x3 window
 | `test/mlp` | every stage vs an independent oracle, 10 generated models (each of the 5 variants twice) incl. corner cases |
 | `test/classify` | knn + decision vs an independent oracle, C5 vector table, blob import errors |
 | `test/capture` | state machine vs an independent model (directed + random event streams) |
-| `test/lis3dh` | driver vs a fake LIS3DH register model with fault injection |
+| `test/mpu6050` | driver vs a fake MPU6050 register model (byte-level FIFO, overflow) with fault injection |
+| `test/tap` | tap detector vs `tap_ref.py` (directed boundaries + random streams, default and overridden parameters) |
 | `test/display` | cap/limiter/serialisation vs an oracle, icon properties |
 | `test/e2e` | whole path (window → class) C vs Python tools, models made by `tools/export_model.py` (gate G2) |
 
