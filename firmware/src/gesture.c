@@ -1,8 +1,10 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file gesture.c
- * @brief Public gesture API glue (ticket 3.7). Composes lis3dh, capture, trigger, features, mlp, knn, classify
- *        and c2_stream; the only board dependencies are gesture_port.h (G1) and lis3dh_hal.h (via lis3dh.c).
+ * @brief Public gesture API glue (ticket 3.7). Composes mpu6050, tap, capture, trigger, features, mlp, knn,
+ *        classify and c2_stream; the only board dependencies are gesture_port.h (G1) and mpu6050_hal.h (via
+ *        mpu6050.c). MPU6050 swap 2026-12-02 (GLUE-1, docs/agent/hadi/briefs/MPU_spec.md section 6): the double
+ *        tap comes from the software detector tap.c on every drained sample, not from a click interrupt.
  *
  * WORKING ASSUMPTION: open_questions Q1 (C2), Q2 (trigger C1b), Q3 (keep C1.6), not decided.
  *
@@ -28,7 +30,8 @@
 #include "gesture.h"
 #include "gesture_port.h"
 #include "board_axes.h"
-#include "lis3dh.h"
+#include "mpu6050.h"
+#include "tap.h"
 #include "capture.h"
 #include "trigger.h"
 #include "features.h"
@@ -37,7 +40,7 @@
 #include "classify.h"
 #include "c2_stream.h"
 
-#define GESTURE_BACKSTOP_MS 50u    /* drain at least this often even without the watermark flag (C1.4) */
+#define GESTURE_BACKSTOP_MS 50u    /* drain at least this often: the MPU6050 has no watermark interrupt (C1.4) */
 #define GESTURE_HELLO_MS    2000u  /* HELLO beacon period while streaming (C2) */
 #define GESTURE_BOOT_LEN    25u    /* "GM_MODEL_HASH=0x" + 8 hex digits + '\n' */
 #define GESTURE_CHUNK_ROWS  16u    /* rows per SAMPLES frame (bring-up) */
@@ -59,6 +62,7 @@ static volatile uint8_t  events;            /* GESTURE_EVT_* bits, only the main
 static uint16_t          last_drain_ms;     /* port_millis at the last drain */
 static uint16_t          last_hello_ms;     /* port_millis at the last HELLO start */
 static c2_tx_t           tx;                /* C2 sender (module state) */
+static tap_t             tap;               /* software double-tap detector (C5 Events) */
 static char              txt[GESTURE_BOOT_LEN + 1u]; /* ASCII line in flight (boot line, bring-up OVR line) */
 #ifndef GESTURE_BRINGUP_SAMPLES
 static trigger_t         trg;               /* motion trigger (module state) */
@@ -77,14 +81,14 @@ static uint16_t          bu_ovr_total;      /* overruns seen (plus drains that l
 
 /** Per-drain context shared with the callback. */
 typedef struct {
-    uint8_t ovr;      /**< OVRN seen at the first FIFO_SRC read of this drain (written by the driver) */
+    uint8_t ovr;      /**< FIFO overflow seen at the start of this drain (written by the driver) */
     bool    handled;  /**< the overrun was already handled for this drain */
 #ifdef GESTURE_BRINGUP_SAMPLES
     bool    lost;     /**< rows were dropped because both chunk buffers were busy */
 #endif
 } drain_ctx_t;
 
-static const lis3dh_axes_t board_axes = LIS3DH_BOARD_AXES;
+static const board_axes_t board_axes = BOARD_AXES;
 
 /**
  * Write the boot line "GM_MODEL_HASH=0x%08lX\n" (upper-case hex, no printf) into txt.
@@ -158,8 +162,10 @@ static void handle_overrun(void)
 }
 
 /**
- * Drain callback, one wand-frame sample (glue.c spike on_sample): overrun first, then trigger, capture, release
- * of an ignored trigger (C1b F-11), and the per-window event latch reset when a window opens.
+ * Drain callback, one wand-frame sample (glue.c spike on_sample): overrun first, then the tap detector, trigger,
+ * capture, release of an ignored trigger (C1b F-11), the per-window event latch reset when a window opens, and
+ * a double tap into the event masks (spec section 6: the window latch when, after this sample's capture_push,
+ * a window is CAPTURING or READY).
  *
  * @param s   sample X, Y, Z
  * @param ctx drain_ctx_t of the current drain
@@ -170,10 +176,13 @@ static void on_sample(const int16_t s[3], void *ctx)
     drain_ctx_t *d = (drain_ctx_t *)ctx;
     bool t;
     bool opened;
+    bool dtap;
+    capture_state_t st;
     if ((d->ovr != 0u) && !d->handled) {
         d->handled = true;               /* the first delivered sample is the first one after the gap */
         handle_overrun();
     }
+    dtap = tap_feed(&tap, s);
     t = trigger_feed(&trg, s);
     opened = capture_push(s, t);
     if (opened) {
@@ -182,6 +191,13 @@ static void on_sample(const int16_t s[3], void *ctx)
     }
     if (t && !opened) {
         trigger_release(&trg);
+    }
+    if (dtap) {
+        events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
+        st = capture_state();
+        if ((st == CAPTURE_CAPTURING) || (st == CAPTURE_READY)) {
+            win_events = (uint8_t)(win_events | GESTURE_EVT_DOUBLE_TAP);   /* C1.11: the window stays valid */
+        }
     }
 }
 #else
@@ -197,8 +213,8 @@ static int16_t (*chunk_buf(uint8_t i))[3]
 }
 
 /**
- * Bring-up drain callback: append the sample to the current chunk; when it is full switch to the other buffer.
- * If both buffers are busy the row is dropped and counted as an overrun once per drain.
+ * Bring-up drain callback: feed the tap detector, append the sample to the current chunk; when it is full switch
+ * to the other buffer. If both buffers are busy the row is dropped and counted as an overrun once per drain.
  *
  * @param s   sample X, Y, Z
  * @param ctx drain_ctx_t of the current drain
@@ -212,6 +228,9 @@ static void on_sample(const int16_t s[3], void *ctx)
         d->handled = true;
         bu_ovr_total++;
         bu_ovr_pend = 1u;
+    }
+    if (tap_feed(&tap, s)) {             /* spec section 6: the tap detector sees every sample in both builds */
+        events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
     }
     if ((fl & F_STREAM) == 0u) {
         return;
@@ -278,7 +297,7 @@ static void drain_once(void)
 #ifdef GESTURE_BRINGUP_SAMPLES
     d.lost = false;
 #endif
-    n = lis3dh_drain(on_sample, &d, &d.ovr, &more);
+    n = mpu6050_drain(on_sample, &d, &d.ovr, &more);
     if (((n < 0) || (d.ovr != 0u)) && !d.handled) {
         /* overrun reported with no sample delivered, or a bus error: treat as a gap in the stream */
 #ifndef GESTURE_BRINGUP_SAMPLES
@@ -363,15 +382,16 @@ int8_t gesture_init(uint8_t odr_hz, uint8_t range_g)
     knn_reset();
     capture_init();
     c2_tx_init(&tx);
+    tap_init(&tap);
 #ifndef GESTURE_BRINGUP_SAMPLES
     trigger_init(&trg, NULL);           /* C1b defaults: S = 3, debounce 2, quiet 30, warm-up 32, 250 mg */
     win_events = 0u;
 #else
     bu_fill = 0u; bu_cur = 0u; bu_full = 0u; bu_send = 0u; bu_sending = 0u; bu_ovr_pend = 0u; bu_ovr_total = 0u;
 #endif
-    r = lis3dh_init(&board_axes);
-    if (r != LIS3DH_OK) {
-        return -2;                      /* LIS3DH_ERR_SENSOR and LIS3DH_ERR_BUS both: sensor not usable (gap 1) */
+    r = mpu6050_init(&board_axes);
+    if (r != MPU6050_OK) {
+        return -2;                      /* MPU6050_ERR_SENSOR and MPU6050_ERR_BUS both: sensor not usable (gap 1) */
     }
 #ifndef GESTURE_BRINGUP_SAMPLES
     capture_arm();
@@ -403,7 +423,8 @@ bool gesture_poll(void)
         return false;
     }
     now = port_millis();
-    /* (1) drain: INT0 watermark flag (always read, it is read-and-clear), the 50 ms backstop, or more data left */
+    /* (1) drain: INT0 flag (MPU6050 FIFO overflow; always read, it is read-and-clear), the 50 ms timer, or more
+     *     data left. The double tap is found inside the drain (on_sample -> tap_feed). */
     fifo_flag = port_take_fifo_flag();
     if ((fl & F_MORE) != 0u) {
         tx_service(now);   /* 3.7F F5: the last drain left data; pump the TX ring before the next long drain */
@@ -419,21 +440,9 @@ bool gesture_poll(void)
             last_drain_ms = now;
         }
     }
-    /* (2) click: INT1 flag, double click confirmed by CLICK_SRC */
-    if (port_take_click_flag() && (lis3dh_read_click() == 1)) {
-        events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
-#ifndef GESTURE_BRINGUP_SAMPLES
-        {
-            capture_state_t st = capture_state();
-            if ((st == CAPTURE_CAPTURING) || (st == CAPTURE_READY)) {
-                win_events = (uint8_t)(win_events | GESTURE_EVT_DOUBLE_TAP);
-            }
-        }
-#endif
-    }
-    /* (3) transmit */
+    /* (2) transmit */
     tx_service(now);
-    /* (4) a window is ready for the application */
+    /* (3) a window is ready for the application */
 #ifndef GESTURE_BRINGUP_SAMPLES
     return (capture_state() == CAPTURE_READY) && ((fl & F_CLASSIFED) == 0u);
 #else

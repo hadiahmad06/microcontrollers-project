@@ -7,6 +7,10 @@ from another package. Changes follow AGENTS.md §5B (overrule, or discuss with t
 **Status (2026-11-14):** C1, C3, C4, C5, C6, C7 and the public API are **decided**. C2 is **proposed only**
 (`docs/agent/hadi/proposals/C2_uart_stream.md`). The bulb control method (C6.4) and the trigger rule (C1.9) are **open**.
 
+**Sensor swap (2026-12-02):** the LIS3DH is replaced by an **MPU6050** (DFRobot SEN0142 breakout), Hadi's overrule
+(`docs/human/hadi/DECISIONS.md`). C0, C1.1, C1.4, C1.6, C5 Events, C6.1 and C6.2 changed; the old text is kept under
+each entry as "Previously". Register-level spec and sources: `docs/agent/hadi/briefs/MPU_spec.md`.
+
 **Provenance for everything marked decided below:**
 Hadi accepted every Part A recommendation of `docs/agent/hadi/DECISION_SHEET.md` and every Part B
 recommendation of `docs/agent/hadi/S1-7_DECISION_ROUND.md` (`docs/human/hadi/DECISIONS.md`, 2026-11-14).
@@ -25,9 +29,12 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
 ---
 
 ## C0. Operating point (locked for v1)
-- LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples.
+- MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits
+  (C1.1); window **150 samples (1.5 s)**; segment = 15 samples.
+  - Decided: 2026-12-02 by Hadi (overrule). Not contested.
+  - Previously: "LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 - MCU PIC24FJ64GA002 at **FCY = 16 MHz** (FRC + PLL assumed; BENCH C-5). Every cycle and ms figure uses 16 MIPS.
-- Revisit only through §5B, and only if bench tests show missed taps (C6.1 click) or ±4 g clipping.
+- Revisit only through §5B, and only if bench tests show missed taps (C5 Events, software tap) or ±4 g clipping.
 - Decided: 2026-11-14 by Hadi (B8). Not contested.
 
 ---
@@ -35,26 +42,37 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
 ## C1. Capture buffer (WP1 → WP3)
 Source: `proposals/C1_capture_buffer.md`. Decided: 2026-11-14 by Hadi. Not contested.
 
-1. **Sample format.** Each stored value is the left-justified 16-bit register word shifted right by 4 with an
-   **arithmetic** shift: int16 in [-2048, 2047], 1 g ≈ 500 to 512 counts (nominal 512). Byte assembly must be
+1. **Sample format.** Each stored value is the 16-bit two's-complement MPU6050 word (FIFO order per axis: high byte,
+   then low byte) shifted right by 4 with an **arithmetic** shift: int16 in [-2048, 2047]; at ±4 g, 8192 LSB/g >> 4 =
+   **512 counts per g** (±3 % sensitivity tolerance). Byte assembly must be
    `int16_t raw = (int16_t)(((uint16_t)H << 8) | L); int16_t v = raw >> 4;` (XC16 `int` is 16 bits).
+   - Decided: 2026-12-02 by Hadi (overrule, sensor swap). Not contested.
+   - Previously: "Each stored value is the left-justified 16-bit register word shifted right by 4 with an **arithmetic** shift: int16 in [-2048, 2047], 1 g ≈ 500 to 512 counts (nominal 512)." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 2. **Layout.** `int16_t buf[150][3]`, sample-major. `buf[i][0]` = wand X, `[1]` = wand Y, `[2]` = wand Z.
 3. **Axis frame.** The driver remaps sensor axes to the wand frame at unpack time, from one table (axis index
    + sign) in `board_axes.h`. Wand frame: **X out of the tip, Y to the left, Z up** (board face-up, held like a TV
    remote), right-handed. A resting axis pointing up reads **+1 g**. Everything downstream, including the UART
    stream, is in wand frame. Verified by the tilt test of C1 §3.3 (BENCH C-8).
-4. **FIFO mode.** LIS3DH FIFO in **Stream mode**, watermark **FTH = 15** routed to INT1. The MCU drains bursts
-   into a software pre-trigger ring and cuts the window by sample index (latency-independent).
+4. **FIFO mode.** MPU6050 1024-byte FIFO with accelerometer data only (6 B per sample, about 170 samples = 1.7 s).
+   The MPU6050 has no watermark interrupt, so the **main loop drains at least every 50 ms** (about 5 samples), and
+   also at once when INT0 fires (MPU6050 INT = FIFO overflow pulse) or the last drain stopped at its bound.
+   The MCU drains bursts into a software pre-trigger ring and cuts the window by sample index (latency-independent).
    **Drain loop (required):** the INT0 ISR only sets a flag. The drain task:
-   `loop { read FIFO_SRC; n = FSS; if n == 0 break; read min(n, 16) samples in one burst; process each sample
-   strictly in order (ring push, trigger test, window append) } until FSS < 16 at the re-read`, then re-arm INT0
-   (clear IF, enable). **Backstop:** the main loop polls FIFO_SRC (or reads the RB7 pin level) at least every
-   50 ms. Drain runs from the main loop or a non-blocking state machine, never as one long ISR.
+   `loop { read FIFO_COUNT (high byte first); n = count / 6; if n == 0 break; read min(n, 16) samples in one burst
+   from FIFO_R_W; process each sample strictly in order (ring push, trigger test, window append) } until n < 16 at the
+   re-read`, at most 4 bursts per call. Drain runs from the main loop, never in an ISR. Exact algorithm:
+   `docs/agent/hadi/briefs/MPU_spec.md` §4.
+   - Decided: 2026-12-02 by Hadi (overrule, sensor swap). Not contested.
+   - Previously: "LIS3DH FIFO in **Stream mode**, watermark **FTH = 15** routed to INT1. [...] `loop { read FIFO_SRC; n = FSS; if n == 0 break; read min(n, 16) samples in one burst; [...] } until FSS < 16 at the re-read`, then re-arm INT0 (clear IF, enable). **Backstop:** the main loop polls FIFO_SRC (or reads the RB7 pin level) at least every 50 ms." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 5. **Pre-trigger.** **P = 15** samples. For trigger sample index t the window is samples t−15 … t+134
    (150 in total). Ring: 16 entries × 6 B = 96 B.
-6. **Overflow.** OVRN_FIFO seen at drain start, or a missed drain deadline, **while a window is open**: drop the
-   window, increment `capture_overruns`, re-arm after a quiet period. OVRN while idle: count only. I1_OVERRUN is
-   enabled in **CTRL_REG3**.
+6. **Overflow.** FIFO_OFLOW_INT (INT_STATUS bit 4) or FIFO_COUNT >= 1024 seen at drain start: the driver resets the
+   FIFO and reports an overrun with no samples (1024 is not a multiple of 6, so the remaining bytes are misaligned and
+   all are dropped). Overrun, or a missed drain deadline, **while a window is open**: drop the window, increment
+   `capture_overruns`, re-arm after a quiet period. Overrun while idle: count only. FIFO_OFLOW_EN is enabled in
+   **INT_ENABLE**, so the INT pin pulses on an overflow.
+   - Decided: 2026-12-02 by Hadi (overrule, sensor swap). Not contested.
+   - Previously: "OVRN_FIFO seen at drain start, or a missed drain deadline, **while a window is open**: drop the window, increment `capture_overruns`, re-arm after a quiet period. OVRN while idle: count only. I1_OVERRUN is enabled in **CTRL_REG3**." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 7. **Buffers.** One 900 B buffer. States `IDLE → ARMED → CAPTURING (150 samples) → READY (locked) → release
    → ARMED`. In READY the driver keeps draining into the ring and ignores triggers until release plus a
    refractory time. A gesture made while the buffer is locked is lost (accepted).
@@ -217,9 +235,12 @@ Source: `proposals/C5_classifier_output.md`. Decided: 2026-11-14 by Hadi. Not co
 - **Learning (`gesture_learn`):** stores one `x8` template per call (C1.12), round-robin overwrite when the class
   has 5. Returns ≥ 1 = templates now stored for the class, `GESTURE_LEARN_ERR_ID` for an id outside
   `[9, 9 + GESTURE_MAX_LEARNED − 1]`, `GESTURE_LEARN_ERR_NO_WINDOW` if no window is available. Never touches the MLP.
-- **Events (`gesture_events`):** read-and-clear bitmask; the click ISR sets `GESTURE_EVT_DOUBLE_TAP` when
-  LIS3DH `CLICK_SRC` (0x39) shows IA (bit 6) and DCLICK (bit 5). Never a class ID, not subject to `min_conf`;
-  repeated taps coalesce.
+- **Events (`gesture_events`):** read-and-clear bitmask; `GESTURE_EVT_DOUBLE_TAP` is set when the software tap
+  detector `tap.c` reports a double tap on a drained sample (high-pass with a 1/8 baseline, threshold 1.5 g = 768 counts,
+  tap at most 4 samples long, latency 16 samples, window 48 samples; rule in `docs/agent/hadi/briefs/MPU_spec.md` §5).
+  Never a class ID, not subject to `min_conf`; repeated taps coalesce.
+  - Decided: 2026-12-02 by Hadi (software detector). Not contested.
+  - Previously: "the click ISR sets `GESTURE_EVT_DOUBLE_TAP` when LIS3DH `CLICK_SRC` (0x39) shows IA (bit 6) and DCLICK (bit 5)." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 
 ---
 
@@ -228,19 +249,23 @@ Sources: `proposals/C6a_sensor_io.md`, `proposals/C6b_display_bulb.md`. Decided:
 except C6.4 (open).
 
 ### C6.1 Sensor and I/O (C6a)
-- **I2C:** I2C1 on pins 17/18 (SCL1 RB8, SDA1 RB9), config `JTAGEN = OFF`; external pull-ups 2.2 to 4.7 kΩ
-  (BENCH C-4). **400 kHz with I2C1BRG = 38** (394 kHz); fall back to 100 kHz (BRG 157) if wiring is poor (BENCH C-9).
-- **LIS3DH address:** compile-time constant; `init` probes 0x18 and 0x19 and verifies WHO_AM_I (0x0F) = 0x33.
-- **Interrupts:** LIS3DH INT1 → PIC INT0 (RB7, pin 16, fixed). INT1 = FIFO watermark (+ overrun), rising edge
-  (LIS3DH active high). **No INT2:** the board's LIS3DH is the Adafruit breakout, which brings out only INT (= INT1).
-  The click (double tap) needs a new path; working assumption until decided: CTRL_REG6 = 0x00 and `CLICK_SRC` is
-  read on every FIFO drain (the click is latched, so none is lost). Firmware still to change: `docs/agent/hadi/TODO.md` T-1.
+- **I2C:** I2C1 on pins 17/18 (SCL1 RB8, SDA1 RB9), config `JTAGEN = OFF`; pull-ups 2.2 to 4.7 kΩ to 3.3 V. The
+  SEN0142 has its own I2C pull-ups (values not stated by DFRobot): measure them, and drop the board's external pair if
+  the parallel value falls under about 1 kΩ (BENCH C-4). **400 kHz with I2C1BRG = 38** (394 kHz); fall back to 100 kHz (BRG 157) if wiring is poor (BENCH C-9).
+- **Sensor:** MPU6050 on the DFRobot SEN0142 breakout (3-5 V supply, on-board pull-ups), powered from 3.3 V.
+  `init` probes **0x68 then 0x69** (AD0 low / high) and verifies WHO_AM_I (0x75) = **0x68**; register values in
+  `docs/agent/hadi/briefs/MPU_spec.md` §3 (every write read back).
+- **Interrupts:** MPU6050 INT → PIC INT0 (RB7, pin 16, fixed). INT = FIFO overflow pulse (50 µs, active high,
+  push-pull), rising edge. There is no watermark and no click interrupt: drains run on the 50 ms timer (C1.4), and the
+  double tap is detected in software (C5 Events). RB12 is spare.
+  - Decided: 2026-12-02 by Hadi (overrule, sensor swap). Not contested.
+  - Previously (2026-11-18 entry): "LIS3DH address: compile-time constant; `init` probes 0x18 and 0x19 and verifies WHO_AM_I (0x0F) = 0x33. Interrupts: LIS3DH INT1 → PIC INT0 (RB7, pin 16, fixed). INT1 = FIFO watermark (+ overrun), rising edge (LIS3DH active high). **No INT2:** the board's LIS3DH is the Adafruit breakout, which brings out only INT (= INT1). The click (double tap) needs a new path; working assumption until decided: CTRL_REG6 = 0x00 and `CLICK_SRC` is read on every FIFO drain." (2026-11-18, Hadi). Overruled 2026-12-02 by Hadi.
   - Decided: 2026-11-18 by Hadi (overrule). Not contested.
   - Previously: "LIS3DH INT1 → PIC INT0 (RB7, pin 16, fixed); LIS3DH INT2 → PIC INT1 via PPS from RB12 (pin 23). INT1 = FIFO watermark (+ overrun); INT2 = click. Rising edge (LIS3DH active high)." (2026-11-14, Hadi). Overruled 2026-11-18 by Hadi.
 - **UART1:** 115200 baud, BRGH = 1, U1BRG = 34 (114286, −0.79 %). RX ISR loops `while (U1STAbits.URXDA)`.
-- **Click (double tap) start values** (tune on the bench): CLICK_CFG = 0x2A (double click X, Y, Z),
-  CLICK_THS = 0xB0 (latch + 48 counts = 1.5 g), TIME_LIMIT = 0x04, TIME_LATENCY = 0x10, TIME_WINDOW = 0x30,
-  CTRL_REG6 = 0x80 (click on INT2) — superseded by the no-INT2 entry above (2026-11-18). Narrow the axes after bench tests.
+- **Double tap start values** (tune on the bench, `tap.h` compile-time overrides): `TAP_THS` 768 counts (1.5 g),
+  `TAP_LIMIT` 4 samples (40 ms), `TAP_LATENCY` 16 (160 ms), `TAP_WINDOW` 48 (480 ms), the LIS3DH values they replace.
+  - Previously: "CLICK_CFG = 0x2A (double click X, Y, Z), CLICK_THS = 0xB0 (latch + 48 counts = 1.5 g), TIME_LIMIT = 0x04, TIME_LATENCY = 0x10, TIME_WINDOW = 0x30, CTRL_REG6 = 0x80 (click on INT2)" (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 - **Config words:** C6a §3.8 (JTAGEN off, ICS = PGx1, I2C1SEL = 1, IOL1WAY off during development, FNOSC = FRCPLL,
   POSCMD = 11, FWDTEN off). Adopt after the lab-board check (BENCH C-1, C-2, C-5). `AD1PCFG = 0xFFFF` in
   `board_init`. DISVREG (pin 19) tied to VSS with a VCAP capacitor (BENCH C-6).
@@ -250,16 +275,18 @@ except C6.4 (open).
 |---|---|
 | 4, 5 (RB0, RB1) | ICSP PGED1/PGEC1 (assumes set 1) |
 | 11 (RB4) | debug / timing pin |
-| 16 (RB7, INT0) | LIS3DH INT1 |
+| 16 (RB7, INT0) | MPU6050 INT (FIFO overflow) |
 | 17, 18 (RB8, RB9) | I2C1 SCL, SDA |
-| 23 (RB12, RP12) | spare (was LIS3DH INT2 until 2026-11-18: not broken out on the breakout) |
+| 23 (RB12, RP12) | spare (was LIS3DH INT2 until 2026-11-18) |
 | 24 (RB13, RP13) | UART1 TX |
 | 25 (RB14, RP14) | UART1 RX |
 | 26 (RB15) | WS2812 data |
 | 2, 3, 6, 7, 9, 10, 12, 14, 15, 21, 22 | spare (see C6a §3.7 and C6b §7 for bulb candidates) |
 
 ### C6.2 Interrupt priorities (B9)
-UART1 RX = 6, INT0 (FIFO watermark) = 5, INT1 (click) = 4, timers = 3, everything else ≤ 2. **Nothing at 7.**
+UART1 RX = 6, INT0 (MPU6050 FIFO overflow) = 5, timers = 3, everything else ≤ 2. **Nothing at 7.**
+- Decided: 2026-12-02 by Hadi (overrule, sensor swap: INT1 unused). Not contested.
+- Previously: "UART1 RX = 6, INT0 (FIFO watermark) = 5, INT1 (click) = 4, timers = 3, everything else ≤ 2." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 Every ISR only sets flags or moves bytes, budget ≈ 15 µs each, 40 µs total for all ISRs pending at once.
 
 ### C6.3 Display (C6b)

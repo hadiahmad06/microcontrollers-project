@@ -121,3 +121,18 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "my LIS3DH only has Vin 3Vo GND SCL SDA SDO CS INT A1 A2 A3" / "option 1: overrule. note it in some todo place, we can do big fixes later."
 - Context: Adafruit LIS3DH breakout exposes only INT (= INT1). CONTRACTS.md C6.1 routed the click to INT2 → RB12. The click path is now a working assumption (poll CLICK_SRC on each FIFO drain); firmware fix deferred to docs/agent/hadi/TODO.md.
 - Supersedes: none (overrules the CONTRACTS.md C6.1 INT2 line of 2026-11-14)
+
+## 2026-12-02: Swap the LIS3DH for an MPU6050, fully (overrule C0)
+- Statement: "Make the swap. fully" (answered "Overrule" to the conflict with CONTRACTS.md C0/C1.4/C1.6/C5/C6.1)
+- Context: replace the LIS3DH with an MPU6050 everywhere: driver, HAL, tests, contracts, schematic. Overrules the LIS3DH lines of CONTRACTS.md C0 (2026-11-14) and C6.1 (2026-11-18).
+- Supersedes: none (overrules "LIS3DH at 100 Hz ODR, ±4 g, high-resolution (12-bit)", CONTRACTS.md C0, 2026-11-14)
+
+## 2026-12-02: Double tap comes from a software detector
+- Statement: "Software detector" (answered to: "The MPU6050 has no hardware double-tap (no click engine). What should happen to double-tap (mode 3 re-zero, GESTURE_EVT_DOUBLE_TAP)?" with option "New tap.c/.h module that finds two sharp spikes within a time window in the drained samples")
+- Context: the MPU6050 has no click engine; GESTURE_EVT_DOUBLE_TAP and the mode 3 re-zero now come from firmware/src/tap.c.
+- Supersedes: none (replaces the LIS3DH CLICK_SRC path of CONTRACTS.md C5 Events and C6.1)
+
+## 2026-12-02: The MPU6050 board is the DFRobot SEN0142
+- Statement: "SEN0142" (answered to: "Which MPU6050 board do you have?")
+- Context: pin order and AD0 default are not stated on the DFRobot wiki; the schematic pinout must be checked against the board's silkscreen. Firmware probes 0x68 and 0x69.
+- Supersedes: none

@@ -44,14 +44,13 @@ void board_debug_pin(bool level)
     }
 }
 
-/** Map pins through PPS: U1TX -> RP13, U1RX <- RP14, INT1 <- RP12. DS39881 PPS chapter. */
+/** Map pins through PPS: U1TX -> RP13, U1RX <- RP14. DS39881 PPS chapter. (INT1 <- RP12 removed 2026-12-02.) */
 static void board_pps_map(void)
 {
     /* Unlock PPS: IOLOCK (OSCCON bit 6) cleared via the builtin that performs the 0x46/0x57 sequence. */
     __builtin_write_OSCCONL((unsigned int)(OSCCON & 0xFFBFU));
 
     RPINR18bits.U1RXR = 14;            /* U1RXR<4:0> = 14: UART1 receive input comes from RP14 (RB14, pin 25) */
-    RPINR0bits.INT1R = 12;             /* INT1R<4:0> = 12: external interrupt 1 comes from RP12 (RB12, pin 23) */
     RPOR6bits.RP13R = 3;               /* RP13R<4:0> = 3: RP13 (RB13, pin 24) drives function 3 = U1TX */
 
     /* Lock PPS again: IOLOCK = 1 (OSCCON bit 6). */
@@ -65,8 +64,11 @@ static void board_pins_init(void)
 
     LATBbits.LATB4 = 0;                /* debug pin idles low */
     TRISBbits.TRISB4 = 0;              /* TRISB4 = 0: RB4 output (debug pin) */
-    TRISBbits.TRISB7 = 1;              /* TRISB7 = 1: RB7 input (INT0, LIS3DH INT1) */
-    TRISBbits.TRISB12 = 1;             /* TRISB12 = 1: RB12 input (INT1 via PPS, LIS3DH INT2) */
+    TRISBbits.TRISB7 = 1;              /* TRISB7 = 1: RB7 input (INT0, MPU6050 INT) */
+    CNPU2bits.CN23PUE = 1;             /* CN23PUE = 1: weak pull-up on RB7/CN23, so an unwired INT (pin not broken out
+                                          or not connected) cannot float into false INT0 edges; the MPU6050's
+                                          push-pull INT overrides it when wired */
+    TRISBbits.TRISB12 = 1;             /* TRISB12 = 1: RB12 input (spare since 2026-12-02; was LIS3DH INT2) */
     TRISBbits.TRISB14 = 1;             /* TRISB14 = 1: RB14 input (U1RX) */
     LATBbits.LATB13 = 1;               /* UART TX idles high: preset latch before the pin becomes an output */
     TRISBbits.TRISB13 = 0;             /* TRISB13 = 0: RB13 output (U1TX via PPS) */
@@ -111,7 +113,7 @@ void board_init(void)
     }
 
     port_pic24_init();
-    lis3dh_hal_pic24_init();
+    mpu6050_hal_pic24_init();
 }
 
 /** Busy-wait using the Timer1 tick; only used by board_error_blink. */

@@ -74,6 +74,10 @@ _Agent IDs only work inside the session that started them. After a handoff, star
 | sweep-1 | Sonnet 5.5 / medium (worktree) | fix round | SW-1 | done |
 | fix-knn | Sonnet 5.5 / medium (worktree) | fix round | SW-2a | done (branch, waits for SW-2b) |
 | review-17 | Sonnet 5.5 / medium (worktree) | pre-merge reviewer | PR-2R | done: MERGE AFTER FIXES |
+| test-mpu6050 | Sonnet 5.5 / medium (worktree) | tester | MPU-1T | in progress |
+| test-tap | Sonnet 5.5 / medium (worktree) | tester | TAP-1T | in progress |
+| test-gesture | Sonnet 5.5 / medium (worktree) | tester | GLUE-1T | backlog (starts when MPU-1/TAP-1/GLUE-1 code is committed) |
+| review-mpu | Sonnet 5.5 / medium (worktree) | reviewer | MPU-1R, TAP-1R, GLUE-1R | backlog (starts when the code is committed) |
 
 ## Sprint 0: Framework (carried over)
 | ID | Title | Assignee | Status | Notes |
@@ -221,6 +225,22 @@ T-trig_spec.md, T-c2tx_spec.md). Subagent budget ~60 tool calls each (Hadi: "pre
 |---|---|---|---|---|---|
 | B7-1 | APP_MODE debug modes 0-4, WS2812 driver, HC-06 baud helper, no-INT2 overrule | main | review fixes in; awaiting bench test of modes 0/2/4 + HC-06 (TODO T-3: no separate test ticket) | `firmware/app/main.c`, `firmware/hal/pic24/ws2812_*`, `config_bits.c`, `models/gesture_model.h` | B7-1R |
 | B7-1R | Review of PR #6 (hadiahmad06/microcontrollers-project#6) | review-31 | done: MERGE AFTER FIXES; F1-F6 fixed by main 2026-11-18, F7 n/a (human-written line) | `reviews/B7-1R.md` | none |
+
+## Sprint 8: LIS3DH → MPU6050 swap (started 2026-12-02, branch `claude/rgb-led-accelerometer-netlist-5dd65b`)
+Hadi's decision 2026-12-02 ("Make the swap. fully", overrule of CONTRACTS C0; software double tap; board DFRobot SEN0142).
+Spec: `briefs/MPU_spec.md`. Toolchain on this Mac: host cc + XC16 v2.10; **no avr-gcc/simavr**, so sim16 halves are not run here.
+| ID | Title | Assignee | Status | Writes to | Follow-up tickets |
+|---|---|---|---|---|---|
+| MPU-1 | `mpu6050.c/.h`, `mpu6050_hal.h`, `board_axes.h` types, PIC24 HAL rename | main | in progress | `firmware/src/mpu6050*`, `board_axes.h`, `firmware/hal/pic24/mpu6050_hal_pic24.c` | MPU-1T, MPU-1R |
+| MPU-1T | Suite `firmware/test/mpu6050/`: fake MPU6050 register model, tests from spec §1-§4, spec stand-in | test-mpu6050 | in progress | `firmware/test/mpu6050/**` | - |
+| MPU-1R | Review of MPU-1 against spec, AGENTS.md, course rules | review-mpu | backlog | `reviews/MPU-1R.md` | - |
+| TAP-1 | `tap.c/.h` software double tap (spec §5) | main | in progress | `firmware/src/tap.*` | TAP-1T, TAP-1R |
+| TAP-1T | Suite `firmware/test/tap/`: Python oracle `tap_ref.py`, directed + random vectors, stand-in | test-tap | in progress | `firmware/test/tap/**` | - |
+| TAP-1R | Review of TAP-1 | review-mpu | backlog | `reviews/TAP-1R.md` | - |
+| GLUE-1 | gesture.c, gesture_port.h, PIC24 port/board, main.c, main_record.c onto MPU6050 + tap (spec §6) | main | backlog | `firmware/src/gesture.*`, `gesture_port.h`, `firmware/hal/pic24/*`, `firmware/app/*` | GLUE-1T, GLUE-1R |
+| GLUE-1T | Gesture suite onto a fake MPU6050 and software taps | test-gesture | backlog | `firmware/test/gesture/**` | - |
+| GLUE-1R | Review of GLUE-1 | review-mpu | backlog | `reviews/GLUE-1R.md` | - |
+| DOC-1 | Contracts (done 2026-12-02), READMEs, TODO T-1, schematic, MPLAB project, AI_USAGE, citations | main | in progress | docs, `kicad/`, `mplab-final-project.X/` | - |
 
 ## Backlog (later sprints)
 Each implementation ticket gets its own test (T) and review (R) ticket, assigned to

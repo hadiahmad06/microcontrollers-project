@@ -8,7 +8,7 @@
  * oscillator, I/O ports, PPS, Timer1, interrupts); docs/agent/CONTRACTS.md C6.1, C6.2;
  * docs/agent/hadi/proposals/C6a_sensor_io.md section 3.
  *
- * Pin map (C6.1): RB7/INT0 = LIS3DH INT1, RB8/RB9 = I2C1 SCL/SDA, RB12/RP12 = LIS3DH INT2 -> INT1,
+ * Pin map (C6.1): RB7/INT0 = MPU6050 INT (FIFO overflow), RB8/RB9 = I2C1 SCL/SDA, RB12/RP12 = spare,
  * RB13/RP13 = U1TX, RB14/RP14 = U1RX, RB4 = debug pin. RB15 (WS2812) is untouched here.
  */
 #ifndef BOARD_H
@@ -18,7 +18,7 @@
 #include <stdint.h>
 
 /**
- * Bring up the whole board: pins (all analog off), PPS, 1 ms Timer1 tick, UART1, INT0/INT1 and
+ * Bring up the whole board: pins (all analog off), PPS, 1 ms Timer1 tick, UART1, INT0 and
  * I2C1. Returns with interrupts enabled at CPU priority 0 (the PIC24 reset state: nothing to enable
  * globally). If the PLL does not lock it never returns (board_error_blink(1)).
  */
@@ -46,11 +46,11 @@ void board_error_blink(uint8_t code) __attribute__((noreturn));
 
 /* ---- implemented in other HAL files, called by board_init() ---- */
 
-/** UART1 + INT0/INT1 + TX ring set-up (port_pic24.c). Pins/PPS must already be mapped. */
+/** UART1 + INT0 + TX ring set-up (port_pic24.c). Pins/PPS must already be mapped. */
 void port_pic24_init(void);
 
-/** I2C1 400 kHz master set-up (lis3dh_hal_pic24.c). */
-void lis3dh_hal_pic24_init(void);
+/** I2C1 400 kHz master set-up (mpu6050_hal_pic24.c). */
+void mpu6050_hal_pic24_init(void);
 
 #endif /* BOARD_H */
 // [END AI-GENERATED]

@@ -1,7 +1,7 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file port_pic24.c
- * @brief gesture_port.h on PIC24FJ64GA002: UART1 TX ring + ISR, INT0/INT1 flags, millisecond clock.
+ * @brief gesture_port.h on PIC24FJ64GA002: UART1 TX ring + ISR, INT0 flag (MPU6050 INT), millisecond clock.
  *
  * UNVERIFIED: not compiled with XC16; register names from memory.
  * Sources (from memory, page not re-read): DS39881 UART chapter and FRM "UART" (U1MODE, U1STA,
@@ -42,7 +42,6 @@ static uint8_t s_ring[PORT_TX_SIZE];   /* TX ring storage (128 B, C7 "UART rings
 static volatile uint8_t s_head;        /* next slot the producer fills; written by main only */
 static volatile uint8_t s_tail;        /* next slot the consumer sends; written by U1TX ISR only */
 static volatile uint8_t s_fifo_flag;   /* set by INT0 ISR, cleared by port_take_fifo_flag */
-static volatile uint8_t s_click_flag;  /* set by INT1 ISR, cleared by port_take_click_flag */
 
 /** UART1 TX interrupt (priority 6): moves bytes from the ring to U1TXREG while the TX buffer has room. */
 HAL_ISR(_U1TXInterrupt)
@@ -65,18 +64,11 @@ HAL_ISR(_U1TXInterrupt)
     }
 }
 
-/** INT0 interrupt (priority 5): LIS3DH INT1 rising edge. Only sets a flag. */
+/** INT0 interrupt (priority 5): MPU6050 INT rising edge (FIFO overflow pulse). Only sets a flag. */
 HAL_ISR(_INT0Interrupt)
 {
     IFS0bits.INT0IF = 0;               /* INT0IF = 0: acknowledge */
     s_fifo_flag = 1U;
-}
-
-/** INT1 interrupt (priority 4): LIS3DH INT2 rising edge. Only sets a flag. */
-HAL_ISR(_INT1Interrupt)
-{
-    IFS1bits.INT1IF = 0;               /* INT1IF = 0: acknowledge */
-    s_click_flag = 1U;
 }
 
 void port_pic24_init(void)
@@ -97,18 +89,14 @@ void port_pic24_init(void)
     IEC0bits.U1TXIE = 0;               /* U1TXIE = 0: stays off until port_tx_write publishes bytes (review F4) */
 
     /* ---- INT0 (RB7): rising edge, priority 5 ---- */
-    INTCON2bits.INT0EP = 0;            /* INT0EP = 0: interrupt on rising edge (LIS3DH is active high) */
-    IPC0bits.INT0IP = 5;               /* INT0IP<2:0> = 5: FIFO watermark interrupt priority 5 (C6.2) */
+    INTCON2bits.INT0EP = 0;            /* INT0EP = 0: interrupt on rising edge (MPU6050 INT is active high, INT_PIN_CFG = 0x00) */
+    IPC0bits.INT0IP = 5;               /* INT0IP<2:0> = 5: FIFO overflow interrupt priority 5 (C6.2) */
     IFS0bits.INT0IF = 0;               /* INT0IF = 0: no stale flag */
     IEC0bits.INT0IE = 1;               /* INT0IE = 1: enabled */
 
-    /* ---- INT1 (RB12 via PPS): rising edge, priority 4 ---- */
-    INTCON2bits.INT1EP = 0;            /* INT1EP = 0: interrupt on rising edge */
-    IPC5bits.INT1IP = 4;               /* INT1IP<2:0> = 4: click interrupt priority 4 (C6.2) */
-    IFS1bits.INT1IF = 0;               /* INT1IF = 0: no stale flag */
-    IEC1bits.INT1IE = 0;               /* INT1IE = 0: disabled. The LIS3DH breakout has no INT2, RB12 floats
-                                          (CONTRACTS C6.1, overruled 2026-11-18; TODO T-1) */
-    /* A pin already high at enable time gives no edge; gesture_poll's 50 ms drain timer covers the FIFO. */
+    /* INT1 is not used (MPU6050 swap 2026-12-02: no click interrupt; the double tap is detected in software,
+     * C5 Events). IEC1 resets to 0, so INT1IE stays 0. The MPU6050 has no watermark interrupt either:
+     * gesture_poll drains on its 50 ms timer (C1.4); INT0 only speeds up the recovery after a FIFO overflow. */
 }
 
 uint8_t port_tx_room(void)
@@ -148,14 +136,4 @@ bool port_take_fifo_flag(void)
     return f != 0U;
 }
 
-bool port_take_click_flag(void)
-{
-    uint8_t f;
-    uint8_t ie = (uint8_t)IEC1bits.INT1IE;   /* previous enable state (0 while INT2 is not wired, TODO T-1) */
-    IEC1bits.INT1IE = 0;               /* INT1IE = 0: hold the ISR off for the read-and-clear */
-    f = s_click_flag;
-    s_click_flag = 0U;
-    IEC1bits.INT1IE = ie;              /* INT1IE: restore the previous state (review B7-1R F1: never force it on) */
-    return f != 0U;
-}
 // [END AI-GENERATED]

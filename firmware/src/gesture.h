@@ -24,7 +24,7 @@
  * C2 transmitter.
  * @param odr_hz  output data rate the application expects; must equal the model's GM_ODR_HZ
  * @param range_g full-scale range in g the application expects; must equal the model's GM_RANGE_G
- * @return 0 ok; -1 odr_hz or range_g differs from the model; -2 sensor not usable (no LIS3DH found, or an I2C
+ * @return 0 ok; -1 odr_hz or range_g differs from the model; -2 sensor not usable (no MPU6050 found, or an I2C
  *         bus error / configuration read-back mismatch)
  */
 int8_t gesture_init(uint8_t odr_hz, uint8_t range_g);
@@ -36,8 +36,9 @@ int8_t gesture_init(uint8_t odr_hz, uint8_t range_g);
 void gesture_set_trigger(uint16_t threshold_mg);
 
 /**
- * One non-blocking service step: drain the sensor FIFO when its watermark flag is set or 50 ms passed, run the
- * trigger and capture, handle a double-tap click, and pump the C2 transmitter. Call every main-loop iteration.
+ * One non-blocking service step: drain the sensor FIFO every 50 ms (or at once after an overflow interrupt or a
+ * drain that stopped at its bound), run the tap detector, trigger and capture on each sample, and pump the C2
+ * transmitter. Call every main-loop iteration.
  * @return true iff a capture window is READY and has not been classified yet. Always false before a
  *         successful init and in the bring-up build (GESTURE_BRINGUP_SAMPLES).
  */
