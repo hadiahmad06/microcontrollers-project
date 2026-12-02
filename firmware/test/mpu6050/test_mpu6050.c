@@ -1,0 +1,1170 @@
+// [AI-GENERATED: Claude Code]
+/*
+ * test_mpu6050.c - tests for mpu6050.c (ticket MPU-1T), written from MPU_spec.md (sections 0-4)
+ * only, never from the implementation. Pure C: prints "PASS <group>" / "FAIL <group>" lines and
+ * exits 0 only if every check passed. Built for the host (32-bit int) and for sim16 (avr-gcc,
+ * 16-bit int, simavr), so every conversion is explicit and nothing assumes int is 32 bits.
+ *
+ * Oracles are independent of the driver: the unpacked value comes from floor division, not ">>";
+ * the drain schedule comes from a closed form over whole samples (model_drain), not from the
+ * spec's loop; the soak test keeps its own counting model of the FIFO.
+ *
+ * Judgement calls where the spec is silent (not asserted): the value of *overrun / *more when a
+ * bus error is returned; what a later drain delivers after a burst failed half way.
+ */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "sim16.h"
+#include "fake_mpu6050.h"
+#include "mpu6050.h"
+#include "mpu6050_hal.h"
+
+/* ---------------------------------------------------------------- tiny test framework */
+
+static uint32_t g_checks;
+static uint16_t g_fails;
+static uint16_t g_group_start;
+static uint16_t g_c1, g_c2;          /* case parameters printed with a failure */
+static const char *g_group = "";
+
+/**
+ * Record one check result; prints the first few failures of a group.
+ *
+ * @param ok Non-zero if the check passed.
+ * @param line Source line of the check.
+ * @param expr Source text of the check (empty on sim16 to save RAM).
+ * @return None.
+ */
+static void check(uint8_t ok, uint16_t line, const char *expr)
+{
+    g_checks++;
+    if (!ok) {
+        g_fails++;
+        if ((uint16_t)(g_fails - g_group_start) <= 8u) {
+            printf("  FAIL %s line %u (case %u,%u) %s\n", g_group, (unsigned)line,
+                   (unsigned)g_c1, (unsigned)g_c2, expr);
+        }
+    }
+}
+#ifdef __AVR__
+#define CHECK(c) check((uint8_t)((c) ? 1 : 0), (uint16_t)__LINE__, "")
+#else
+#define CHECK(c) check((uint8_t)((c) ? 1 : 0), (uint16_t)__LINE__, #c)
+#endif
+
+/**
+ * Start a named test group.
+ *
+ * @param name Group name printed with its result.
+ * @return None.
+ */
+static void group_begin(const char *name)
+{
+    g_group = name;
+    g_group_start = g_fails;
+    g_c1 = 0u;
+    g_c2 = 0u;
+}
+
+/**
+ * Finish the current group and print its PASS / FAIL line.
+ *
+ * @return None.
+ */
+static void group_end(void)
+{
+    if (g_fails == g_group_start) {
+        printf("PASS %s\n", g_group);
+    } else {
+        printf("FAIL %s (%u checks failed)\n", g_group, (unsigned)(g_fails - g_group_start));
+    }
+}
+
+/* ---------------------------------------------------------------- oracles */
+
+static const board_axes_t AX_ID   = {{0u, 1u, 2u}, {1, 1, 1}};
+static const board_axes_t AX_CYC  = {{1u, 2u, 0u}, {-1, 1, -1}};   /* 3-cycle + flips */
+
+/**
+ * Reference value of a raw 16-bit big-endian word: signed 16-bit number divided by 16, rounded
+ * down (floor division, deliberately not ">>").
+ *
+ * @param word Raw word (H << 8 | L).
+ * @return Floor(signed(word) / 16), -2048..2047.
+ */
+static int16_t model_value(uint16_t word)
+{
+    int32_t sw = (word >= 32768u) ? ((int32_t)word - 65536) : (int32_t)word;
+    int32_t q = sw / 16;
+    if ((sw % 16) < 0) { q--; }
+    return (int16_t)q;
+}
+
+/**
+ * Reference axis remap (spec section 1): src > 2 acts as 0, only sign -1 negates, a negated
+ * -2048 is clamped to 2047.
+ *
+ * @param v Decoded X, Y, Z.
+ * @param ax Table or NULL (identity).
+ * @param out Remapped values.
+ * @return None.
+ */
+static void model_axes(const int16_t v[3], const board_axes_t *ax, int16_t out[3])
+{
+    uint8_t k;
+    for (k = 0u; k < 3u; k++) {
+        int32_t s = (ax != NULL) ? (int32_t)ax->src[k] : (int32_t)k;
+        int32_t x;
+        if (s > 2) { s = 0; }
+        x = (int32_t)v[s];
+        if (ax != NULL && ax->sign[k] == -1) { x = -x; }
+        if (x > 2047) { x = 2047; }
+        out[k] = (int16_t)x;
+    }
+}
+
+/**
+ * Expected delivered sample number seq (the fake's deterministic sample) after remap.
+ *
+ * @param seq Sample sequence number.
+ * @param ax Axis table or NULL.
+ * @param out Three expected values.
+ * @return None.
+ */
+static void model_sample(uint16_t seq, const board_axes_t *ax, int16_t out[3])
+{
+    int16_t v[3];
+    uint8_t a;
+    for (a = 0u; a < 3u; a++) { v[a] = model_value(fake_sample_word(seq, a)); }
+    model_axes(v, ax, out);
+}
+
+/**
+ * Closed-form drain schedule over whole samples (spec section 4, no arrivals): n <= 15 is sent in
+ * one burst; otherwise floor(n / 16) bursts of 16, at most 4, the rest stays for the next call;
+ * more is set only if a fifth burst would have been needed.
+ *
+ * @param n Whole samples in the FIFO.
+ * @param delivered Out: samples delivered.
+ * @param bursts Out: bursts made.
+ * @param more Out: expected *more.
+ * @return None.
+ */
+static void model_drain(uint16_t n, uint16_t *delivered, uint8_t *bursts, bool *more)
+{
+    *more = false;
+    if (n == 0u) {
+        *delivered = 0u; *bursts = 0u;
+    } else if (n < 16u) {
+        *delivered = n; *bursts = 1u;
+    } else {
+        uint16_t b = (uint16_t)(n / 16u);
+        if (b > 4u) { b = 4u; *more = true; }
+        *delivered = (uint16_t)(16u * b);
+        *bursts = (uint8_t)b;
+    }
+}
+
+/* ---------------------------------------------------------------- drain helpers */
+
+/** Callback context: the next expected sequence number and counters. */
+typedef struct {
+    uint16_t seq;              /**< sequence number the next sample must have */
+    uint16_t n;                /**< samples received */
+    uint16_t bad;              /**< samples that did not match */
+    const board_axes_t *ax;    /**< axis table the driver was initialised with */
+} cctx_t;
+
+static uint8_t g_ov;
+static bool g_more;
+
+/**
+ * Sample callback: compares the sample to the expected next one and advances the sequence.
+ *
+ * @param s Remapped sample from the driver.
+ * @param ctx Pointer to a cctx_t.
+ * @return None.
+ */
+static void on_sample(const int16_t s[3], void *ctx)
+{
+    cctx_t *c = (cctx_t *)ctx;
+    int16_t e[3];
+    model_sample(c->seq, c->ax, e);
+    if (s[0] != e[0] || s[1] != e[1] || s[2] != e[2]) { c->bad++; }
+    c->seq++;
+    c->n++;
+}
+
+/**
+ * Prepare a callback context.
+ *
+ * @param c Context.
+ * @param seq First expected sequence number.
+ * @param ax Axis table or NULL.
+ * @return None.
+ */
+static void cctx_init(cctx_t *c, uint16_t seq, const board_axes_t *ax)
+{
+    c->seq = seq;
+    c->n = 0u;
+    c->bad = 0u;
+    c->ax = ax;
+}
+
+/**
+ * Call mpu6050_drain with the outputs pre-poisoned (overrun = 0x5A, more = true), so a driver
+ * that forgets to clear them is caught. Results land in g_ov / g_more.
+ *
+ * @param c Callback context.
+ * @return Return value of mpu6050_drain.
+ */
+static int16_t drain(cctx_t *c)
+{
+    g_ov = 0x5Au;
+    g_more = true;
+    return mpu6050_drain(on_sample, c, &g_ov, &g_more);
+}
+
+/**
+ * Fresh fake at addr and a successful init, log cleared.
+ *
+ * @param addr 0x68 or 0x69.
+ * @param ax Axis table or NULL.
+ * @return None.
+ */
+static void ready(uint8_t addr, const board_axes_t *ax)
+{
+    fake_reset(addr);
+    CHECK(mpu6050_init(ax) == MPU6050_OK);
+    fake_clear_log();
+}
+
+/**
+ * Assert that log entry i is a given call.
+ *
+ * @param i Log index.
+ * @param rd 1 = read, 0 = write.
+ * @param addr Expected 7-bit address.
+ * @param reg Expected register.
+ * @param n Expected byte count.
+ * @return None.
+ */
+static void expect_txn(uint16_t i, uint8_t rd, uint8_t addr, uint8_t reg, uint8_t n)
+{
+    if (i >= fake_log_count()) { CHECK(0); return; }
+    {
+        const fake_txn_t *t = fake_log_get(i);
+        CHECK(t->is_read == rd && t->addr == addr && t->reg == reg && t->n == n);
+    }
+}
+
+/**
+ * Assert that log entry i is a write of a given value.
+ *
+ * @param i Log index.
+ * @param addr Expected address.
+ * @param reg Expected register.
+ * @param val Expected value.
+ * @return None.
+ */
+static void expect_write(uint16_t i, uint8_t addr, uint8_t reg, uint8_t val)
+{
+    if (i >= fake_log_count()) { CHECK(0); return; }
+    expect_txn(i, 0u, addr, reg, 1u);
+    CHECK(fake_log_get(i)->val == val);
+}
+
+/* ---------------------------------------------------------------- unpack */
+
+/**
+ * Pack three raw words into FIFO byte order (high byte first).
+ *
+ * @param x X word.
+ * @param y Y word.
+ * @param z Z word.
+ * @param b Six bytes out.
+ * @return None.
+ */
+static void pack(uint16_t x, uint16_t y, uint16_t z, uint8_t b[6])
+{
+    b[0] = (uint8_t)(x >> 8); b[1] = (uint8_t)(x & 0xFFu);
+    b[2] = (uint8_t)(y >> 8); b[3] = (uint8_t)(y & 0xFFu);
+    b[4] = (uint8_t)(z >> 8); b[5] = (uint8_t)(z & 0xFFu);
+}
+
+/** Literal extremes and byte order, then every raw word against the floor-division oracle. */
+static void t_unpack_values(void)
+{
+    uint8_t b[6];
+    int16_t o[3];
+    uint32_t w;
+    uint16_t step;
+    static const struct { uint16_t w; int16_t v; } lit[] = {
+        {0x7FFFu, 2047}, {0x8000u, -2048}, {0xFFFFu, -1}, {0x0000u, 0}, {0x0010u, 1},
+        {0x000Fu, 0}, {0xFFF0u, -1}, {0xFFEFu, -2}, {0x1234u, 291}, {0x3412u, 833},
+        {0x8001u, -2048}, {0x7FF0u, 2047}, {0x7FEFu, 2046}, {0x0800u, 128}, {0xF800u, -128}
+    };
+    uint8_t i;
+    for (i = 0u; i < (uint8_t)(sizeof lit / sizeof lit[0]); i++) {
+        g_c1 = lit[i].w;
+        pack(lit[i].w, 0u, 0u, b);
+        mpu6050_unpack(b, NULL, o);
+        CHECK(o[0] == lit[i].v);
+    }
+    /* byte order: high byte first, per axis, three different axes */
+    pack(0x1230u, 0xF000u, 0x8000u, b);
+    mpu6050_unpack(b, NULL, o);
+    CHECK(o[0] == 291 && o[1] == -256 && o[2] == -2048);
+#ifdef __AVR__
+    step = 5u;
+#else
+    step = 1u;
+#endif
+    for (w = 0u; w < 65536u; w += step) {
+        pack((uint16_t)w, (uint16_t)(0x1234u + w), (uint16_t)(w ^ 0xA5A5u), b);
+        mpu6050_unpack(b, NULL, o);
+        g_c1 = (uint16_t)w;
+        CHECK(o[0] == model_value((uint16_t)w));
+        CHECK(o[1] == model_value((uint16_t)(0x1234u + w)));
+        CHECK(o[2] == model_value((uint16_t)(w ^ 0xA5A5u)));
+    }
+}
+
+/** Axis remap: src, sign, src > 2, odd signs, clamp, NULL table, untouched fourth element. */
+static void t_unpack_axes(void)
+{
+    uint8_t b[6];
+    int16_t o[4];
+    static const board_axes_t swap  = {{1u, 2u, 0u}, {1, 1, 1}};
+    static const board_axes_t neg   = {{0u, 1u, 2u}, {-1, -1, -1}};
+    static const board_axes_t bsrc  = {{3u, 255u, 2u}, {1, 1, 1}};
+    static const board_axes_t bsrcn = {{7u, 4u, 9u}, {-1, -1, -1}};
+    static const board_axes_t oddsg = {{0u, 1u, 2u}, {0, 2, -2}};
+    static const board_axes_t oddsh = {{0u, 1u, 2u}, {127, -128, 1}};
+    static const board_axes_t mixed = {{2u, 2u, 0u}, {-1, 1, -1}};
+    pack(0x1230u, 0xF000u, 0x8000u, b);     /* decoded: X 291, Y -256, Z -2048 */
+    o[3] = 12345;
+    mpu6050_unpack(b, &AX_ID, o);
+    CHECK(o[0] == 291 && o[1] == -256 && o[2] == -2048 && o[3] == 12345);
+    mpu6050_unpack(b, NULL, o);
+    CHECK(o[0] == 291 && o[1] == -256 && o[2] == -2048);
+    mpu6050_unpack(b, &swap, o);
+    CHECK(o[0] == -256 && o[1] == -2048 && o[2] == 291);
+    mpu6050_unpack(b, &neg, o);                      /* -(-2048) clamps to 2047 */
+    CHECK(o[0] == -291 && o[1] == 256 && o[2] == 2047);
+    mpu6050_unpack(b, &bsrc, o);                     /* src > 2 acts as 0 */
+    CHECK(o[0] == 291 && o[1] == 291 && o[2] == -2048);
+    mpu6050_unpack(b, &bsrcn, o);
+    CHECK(o[0] == -291 && o[1] == -291 && o[2] == -291);
+    mpu6050_unpack(b, &oddsg, o);                    /* sign other than -1 acts as +1 */
+    CHECK(o[0] == 291 && o[1] == -256 && o[2] == -2048);
+    mpu6050_unpack(b, &oddsh, o);
+    CHECK(o[0] == 291 && o[1] == -256 && o[2] == -2048);
+    mpu6050_unpack(b, &mixed, o);
+    CHECK(o[0] == 2047 && o[1] == -2048 && o[2] == -291);
+    mpu6050_unpack(b, &AX_CYC, o);
+    CHECK(o[0] == 256 && o[1] == -2048 && o[2] == -291);
+    /* all-minimum sample: every negation clamps */
+    pack(0x8000u, 0x8000u, 0x8000u, b);
+    mpu6050_unpack(b, &neg, o);
+    CHECK(o[0] == 2047 && o[1] == 2047 && o[2] == 2047);
+    mpu6050_unpack(b, &AX_ID, o);
+    CHECK(o[0] == -2048 && o[1] == -2048 && o[2] == -2048);
+    pack(0x7FFFu, 0x7FFFu, 0x7FFFu, b);
+    mpu6050_unpack(b, &neg, o);
+    CHECK(o[0] == -2047 && o[1] == -2047 && o[2] == -2047);
+}
+
+/* ---------------------------------------------------------------- fake self-check */
+
+/** The fake itself against the spec facts (so a bug in the fake cannot hide a driver bug). */
+static void t_fake_self(void)
+{
+    uint8_t b[16];
+    uint8_t s[6];
+    uint16_t i;
+    fake_reset(0x68u);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) == 0 && b[0] == 0x68u);
+    CHECK(mpu6050_hal_read(0x69u, 0x75u, b, 1u) < 0);
+    CHECK(mpu6050_hal_write(0x69u, 0x6Bu, 0u) < 0);
+    CHECK(mpu6050_hal_read(0x68u, 0x6Bu, b, 3u) == 0 && b[0] == 0x40u && b[1] == 0u && b[2] == 0u);
+    CHECK(mpu6050_hal_read(0x68u, 0x19u, b, 16u) == 0);
+    for (i = 0u; i < 16u; i++) { CHECK(b[i] == 0u); }
+    /* read-only registers */
+    CHECK(mpu6050_hal_write(0x68u, 0x75u, 0x11u) == 0);
+    CHECK(mpu6050_hal_write(0x68u, 0x3Au, 0xFFu) == 0);
+    CHECK(mpu6050_hal_write(0x68u, 0x72u, 0xFFu) == 0);
+    CHECK(mpu6050_hal_write(0x68u, 0x73u, 0xFFu) == 0);
+    (void)mpu6050_hal_read(0x68u, 0x72u, b, 2u);
+    CHECK(b[0] == 0u && b[1] == 0u);
+    (void)mpu6050_hal_read(0x68u, 0x75u, b, 1u);
+    CHECK(b[0] == 0x68u);
+    (void)mpu6050_hal_read(0x68u, 0x3Au, b, 1u);
+    CHECK(b[0] == 0u);
+    /* writable register keeps its value */
+    CHECK(mpu6050_hal_write(0x68u, 0x1Cu, 0x08u) == 0);
+    (void)mpu6050_hal_read(0x68u, 0x1Cu, b, 1u);
+    CHECK(b[0] == 0x08u);
+    /* gating: asleep, FIFO_EN off, FIFO bit off */
+    CHECK(fake_push_samples(3u) == 0u && fake_fifo_bytes() == 0u);
+    (void)mpu6050_hal_write(0x68u, 0x6Bu, 0x08u);
+    (void)mpu6050_hal_write(0x68u, 0x6Au, 0x40u);
+    CHECK(fake_push_samples(3u) == 0u);                       /* FIFO_EN reg bit 3 clear */
+    (void)mpu6050_hal_write(0x68u, 0x23u, 0x08u);
+    CHECK(fake_push_samples(3u) == 3u && fake_fifo_bytes() == 18u);
+    (void)mpu6050_hal_read(0x68u, 0x72u, b, 2u);
+    CHECK(b[0] == 0u && b[1] == 18u);
+    (void)mpu6050_hal_write(0x68u, 0x6Bu, 0x48u);             /* asleep again */
+    CHECK(fake_push_samples(1u) == 0u && fake_fifo_bytes() == 18u);
+    (void)mpu6050_hal_write(0x68u, 0x6Bu, 0x08u);
+    /* FIFO read: sample bytes in order, no auto-increment out of FIFO_R_W */
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 12u);
+    fake_sample_bytes(0u, s);
+    for (i = 0u; i < 6u; i++) { CHECK(b[i] == s[i]); }
+    fake_sample_bytes(1u, s);
+    for (i = 0u; i < 6u; i++) { CHECK(b[6u + i] == s[i]); }
+    CHECK(fake_fifo_bytes() == 6u);
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 6u);
+    fake_sample_bytes(2u, s);
+    for (i = 0u; i < 6u; i++) { CHECK(b[i] == s[i]); }
+    /* empty FIFO: last byte read again */
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 3u);
+    CHECK(b[0] == s[5] && b[1] == s[5] && b[2] == s[5]);
+    /* overflow: oldest bytes lost, flag set, clears when read, count 1024 = 4:0 */
+    (void)mpu6050_hal_read(0x68u, 0x3Au, b, 1u);
+    CHECK(fake_push_samples(171u) == 171u);
+    CHECK(fake_fifo_bytes() == 1024u && fake_dropped() == 2u);
+    (void)mpu6050_hal_read(0x68u, 0x72u, b, 2u);
+    CHECK(b[0] == 4u && b[1] == 0u);
+    (void)mpu6050_hal_read(0x68u, 0x3Au, b, 1u);
+    CHECK(b[0] == 0x10u);
+    (void)mpu6050_hal_read(0x68u, 0x3Au, b, 1u);
+    CHECK(b[0] == 0u);
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 1u);              /* first surviving byte = byte 2 of sample 3 */
+    fake_sample_bytes(3u, s);
+    CHECK(b[0] == s[2]);
+    /* USER_CTRL: reset only if FIFO_EN is 0 in the written value; bit 2 never reads back */
+    (void)mpu6050_hal_write(0x68u, 0x6Au, 0x44u);
+    CHECK(fake_fifo_bytes() == 1023u);
+    (void)mpu6050_hal_read(0x68u, 0x6Au, b, 1u);
+    CHECK(b[0] == 0x40u);
+    (void)mpu6050_hal_write(0x68u, 0x6Au, 0x04u);
+    CHECK(fake_fifo_bytes() == 0u);
+    (void)mpu6050_hal_read(0x68u, 0x6Au, b, 1u);
+    CHECK(b[0] == 0x00u && fake_fifo_active() == 0u);
+    (void)mpu6050_hal_write(0x68u, 0x6Au, 0x40u);
+    CHECK(fake_fifo_active() == 1u);
+    /* faults */
+    fake_corrupt_readback(0x6Cu, 2u);
+    (void)mpu6050_hal_write(0x68u, 0x6Cu, 0x07u);
+    (void)mpu6050_hal_read(0x68u, 0x6Cu, b, 1u);
+    CHECK(b[0] == 0x07u);
+    (void)mpu6050_hal_read(0x68u, 0x6Cu, b, 1u);
+    CHECK(b[0] == 0x06u);
+    (void)mpu6050_hal_read(0x68u, 0x6Cu, b, 1u);
+    CHECK(b[0] == 0x07u);
+    fake_clear_log();
+    fake_fail_after(2u);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) == 0);
+    CHECK(mpu6050_hal_write(0x68u, 0x1Cu, 0u) == 0);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) < 0);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) < 0);
+    CHECK(fake_calls() == 4u && fake_log_count() == 4u);
+    CHECK((fake_log_get(2u)->flags & FAKE_F_NACK) != 0u);
+    fake_fail_after(0xFFFFu);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) == 0);
+    fake_nack_all(1u);
+    CHECK(mpu6050_hal_read(0x68u, 0x75u, b, 1u) < 0);
+    fake_nack_all(0u);
+    /* arrivals: 3 samples after each FIFO read, 4 in total */
+    fake_reset(0x68u);
+    (void)mpu6050_hal_write(0x68u, 0x6Bu, 0x08u);
+    (void)mpu6050_hal_write(0x68u, 0x6Au, 0x40u);
+    (void)mpu6050_hal_write(0x68u, 0x23u, 0x08u);
+    (void)fake_push_samples(2u);
+    fake_set_arrivals(3u, 4u);
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 6u);
+    CHECK(fake_fifo_bytes() == 24u);                          /* 12 - 6 + 18 */
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 6u);
+    CHECK(fake_fifo_bytes() == 24u);                          /* 24 - 6 + 6 (cap: one more) */
+    (void)mpu6050_hal_read(0x68u, 0x74u, b, 6u);
+    CHECK(fake_fifo_bytes() == 18u);                          /* cap used up */
+}
+
+/* ---------------------------------------------------------------- init */
+
+typedef struct { uint8_t rd; uint8_t reg; uint8_t val; uint8_t chk; } step_t;
+
+/* Spec section 3, steps 2-14 in order (a verify = write + read back). chk = 0: value ignored. */
+#define N_STEPS 24u
+static const step_t STEPS[N_STEPS] = {
+    {0u, 0x6Bu, 0x08u, 1u}, {1u, 0x6Bu, 0x08u, 1u},
+    {0u, 0x6Cu, 0x07u, 1u}, {1u, 0x6Cu, 0x07u, 1u},
+    {0u, 0x6Au, 0x00u, 1u}, {1u, 0x6Au, 0x00u, 1u},
+    {0u, 0x23u, 0x00u, 1u}, {1u, 0x23u, 0x00u, 1u},
+    {0u, 0x1Au, 0x03u, 1u}, {1u, 0x1Au, 0x03u, 1u},
+    {0u, 0x19u, 0x09u, 1u}, {1u, 0x19u, 0x09u, 1u},
+    {0u, 0x1Cu, 0x08u, 1u}, {1u, 0x1Cu, 0x08u, 1u},
+    {0u, 0x37u, 0x00u, 1u}, {1u, 0x37u, 0x00u, 1u},
+    {0u, 0x38u, 0x10u, 1u}, {1u, 0x38u, 0x10u, 1u},
+    {0u, 0x6Au, 0x04u, 1u},                              /* FIFO_RESET, no read-back */
+    {1u, 0x3Au, 0x00u, 0u},                              /* INT_STATUS, value ignored */
+    {0u, 0x23u, 0x08u, 1u}, {1u, 0x23u, 0x08u, 1u},
+    {0u, 0x6Au, 0x40u, 1u}, {1u, 0x6Au, 0x40u, 1u}
+};
+
+/**
+ * Assert log entries [first, first + count) equal STEPS[0 .. count) at address addr.
+ *
+ * @param first First log index.
+ * @param count Number of steps to compare.
+ * @param addr Expected address.
+ * @return None.
+ */
+static void expect_steps(uint16_t first, uint8_t count, uint8_t addr)
+{
+    uint8_t j;
+    for (j = 0u; j < count; j++) {
+        g_c2 = j;
+        if ((uint16_t)(first + j) >= fake_log_count()) { CHECK(0); continue; }
+        expect_txn((uint16_t)(first + j), STEPS[j].rd, addr, STEPS[j].reg, 1u);
+        if (STEPS[j].chk != 0u) { CHECK(fake_log_get((uint16_t)(first + j))->val == STEPS[j].val); }
+    }
+}
+
+/**
+ * Count the log entries that are writes of 0x40 to PWR_MGMT_1 (0x6B).
+ *
+ * @return Number of such entries (NACKed ones included).
+ */
+static uint8_t count_sleep_writes(void)
+{
+    uint16_t i;
+    uint8_t k = 0u;
+    for (i = 0u; i < fake_log_count(); i++) {
+        const fake_txn_t *t = fake_log_get(i);
+        if (t->is_read == 0u && t->reg == 0x6Bu && t->val == 0x40u) { k++; }
+    }
+    return k;
+}
+
+/**
+ * Count the log entries that are writes (any register).
+ *
+ * @return Number of write entries.
+ */
+static uint8_t count_writes(void)
+{
+    uint16_t i;
+    uint8_t k = 0u;
+    for (i = 0u; i < fake_log_count(); i++) {
+        if (fake_log_get(i)->is_read == 0u) { k++; }
+    }
+    return k;
+}
+
+/**
+ * A successful init at a given address: probe order, the exact register sequence, final state.
+ *
+ * @param addr 0x68 or 0x69.
+ * @return None.
+ */
+static void t_init_ok(uint8_t addr)
+{
+    uint8_t p = (addr == 0x69u) ? 2u : 1u;
+    g_c1 = addr;
+    fake_reset(addr);
+    fake_set_int_status(0x10u);                        /* stale overflow flag */
+    CHECK(mpu6050_init(&AX_ID) == MPU6050_OK);
+    CHECK(mpu6050_address() == addr);
+    CHECK(mpu6050_who_am_i() == 0x68u);
+    CHECK(fake_log_count() == (uint16_t)(p + N_STEPS));
+    expect_txn(0u, 1u, 0x68u, 0x75u, 1u);              /* probe 0x68 first */
+    if (addr == 0x69u) {
+        CHECK((fake_log_get(0u)->flags & FAKE_F_NACK) != 0u);
+        expect_txn(1u, 1u, 0x69u, 0x75u, 1u);          /* then 0x69 */
+    } else {
+        CHECK((fake_log_get(0u)->flags & FAKE_F_NACK) == 0u);
+    }
+    expect_steps(p, (uint8_t)N_STEPS, addr);
+    CHECK(count_sleep_writes() == 0u);
+    CHECK(fake_reg(0x6Bu) == 0x08u);
+    CHECK(fake_reg(0x6Cu) == 0x07u);
+    CHECK(fake_reg(0x6Au) == 0x40u);
+    CHECK(fake_reg(0x23u) == 0x08u);
+    CHECK(fake_reg(0x1Au) == 0x03u);
+    CHECK(fake_reg(0x19u) == 0x09u);
+    CHECK(fake_reg(0x1Cu) == 0x08u);
+    CHECK(fake_reg(0x37u) == 0x00u);
+    CHECK(fake_reg(0x38u) == 0x10u);
+    CHECK(fake_reg(0x3Au) == 0x00u);                   /* stale flag cleared by step 12 */
+    CHECK(fake_fifo_active() == 1u);
+    CHECK(fake_fifo_bytes() == 0u);
+    CHECK(fake_push_samples(2u) == 2u && fake_fifo_bytes() == 12u);
+}
+
+/** Probe failures: nobody, wrong WHO_AM_I (clones), earlier success wiped, no write made. */
+static void t_init_probe(void)
+{
+    static const uint8_t whos[] = {0x70u, 0x72u, 0x98u, 0x69u, 0x00u, 0xFFu, 0x67u};
+    uint8_t i;
+    uint8_t a;
+    /* nobody there */
+    fake_reset(0u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_SENSOR);
+    CHECK(fake_log_count() == 2u);
+    expect_txn(0u, 1u, 0x68u, 0x75u, 1u);
+    expect_txn(1u, 1u, 0x69u, 0x75u, 1u);
+    CHECK(count_writes() == 0u);
+    CHECK(mpu6050_address() == 0u && mpu6050_who_am_i() == 0u);
+    /* bus dead */
+    fake_reset(0x68u);
+    fake_nack_all(1u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_SENSOR);
+    CHECK(count_writes() == 0u && mpu6050_address() == 0u && mpu6050_who_am_i() == 0u);
+    /* wrong WHO_AM_I at either address */
+    for (i = 0u; i < (uint8_t)sizeof whos; i++) {
+        for (a = 0u; a < 2u; a++) {
+            uint8_t addr = (a == 0u) ? 0x68u : 0x69u;
+            g_c1 = whos[i];
+            g_c2 = addr;
+            fake_reset(addr);
+            fake_set_who(whos[i]);
+            CHECK(mpu6050_init(&AX_ID) == MPU6050_ERR_SENSOR);
+            CHECK(mpu6050_address() == 0u);
+            CHECK(mpu6050_who_am_i() == whos[i]);
+            CHECK(count_writes() == 0u);
+            CHECK(fake_log_count() == 2u);             /* both addresses probed, nothing else */
+        }
+    }
+    /* a good init, then the sensor vanishes: re-init clears address and who */
+    fake_reset(0x69u);
+    CHECK(mpu6050_init(NULL) == MPU6050_OK && mpu6050_address() == 0x69u);
+    fake_reset(0u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_SENSOR);
+    CHECK(mpu6050_address() == 0u && mpu6050_who_am_i() == 0u);
+    /* a good init, then a clone answers */
+    fake_reset(0x68u);
+    CHECK(mpu6050_init(NULL) == MPU6050_OK);
+    fake_set_who(0x70u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_SENSOR);
+    CHECK(mpu6050_address() == 0u && mpu6050_who_am_i() == 0x70u);
+    /* init at 0x69 works from a state where 0x68 once answered */
+    fake_reset(0x69u);
+    CHECK(mpu6050_init(NULL) == MPU6050_OK && mpu6050_address() == 0x69u);
+}
+
+/**
+ * Check the aftermath of a failed init (one sleep write as the last call, address 0).
+ *
+ * @param addr Sensor address used.
+ * @param calls_ok Calls that succeeded before the fault (probe included).
+ * @return None.
+ */
+static void expect_init_abort(uint8_t addr, uint16_t calls_ok)
+{
+    uint16_t last;
+    CHECK(mpu6050_address() == 0u);
+    CHECK(count_sleep_writes() == 1u);
+    last = fake_log_count();
+    CHECK(last >= 1u);
+    if (last >= 1u) {
+        expect_write((uint16_t)(last - 1u), addr, 0x6Bu, 0x40u);   /* the sleep write is the last call */
+    }
+    CHECK(fake_calls() == (uint16_t)(calls_ok + 2u));              /* ok calls + the failing one + sleep */
+}
+
+/** A bus error or a read-back mismatch at every step 2-14 aborts with ERR_BUS and one sleep write. */
+static void t_init_faults(void)
+{
+    uint16_t nn;
+    uint8_t j;
+    uint8_t a;
+    for (a = 0u; a < 2u; a++) {
+        uint8_t addr = (a == 0u) ? 0x68u : 0x69u;
+        uint8_t p = (a == 0u) ? 1u : 2u;
+        for (nn = 0u; nn < N_STEPS; nn++) {
+            /* NACK from the call after p + nn successful ones: step table entry nn fails */
+            g_c1 = addr;
+            g_c2 = nn;
+            fake_reset(addr);
+            fake_fail_after((uint16_t)(p + nn));
+            CHECK(mpu6050_init(&AX_ID) == MPU6050_ERR_BUS);
+            expect_init_abort(addr, (uint16_t)(p + nn));
+            expect_steps(p, (uint8_t)nn, addr);                    /* everything before it as specified */
+        }
+        /* mismatch on every read-back (flip bit 0 of the nth read of that register) */
+        for (j = 0u; j < N_STEPS; j++) {
+            uint8_t seen = 0u;
+            uint8_t q;
+            if (STEPS[j].rd == 0u || STEPS[j].chk == 0u) { continue; }
+            for (q = 0u; q <= j; q++) {
+                if (STEPS[q].rd == 1u && STEPS[q].reg == STEPS[j].reg) { seen++; }
+            }
+            g_c1 = addr;
+            g_c2 = j;
+            fake_reset(addr);
+            fake_corrupt_readback(STEPS[j].reg, seen);
+            CHECK(mpu6050_init(NULL) == MPU6050_ERR_BUS);
+            CHECK(mpu6050_address() == 0u);
+            CHECK(count_sleep_writes() == 1u);
+            CHECK(fake_calls() == (uint16_t)(p + j + 1u + 1u));    /* stops at the mismatch, then sleeps */
+            expect_steps(p, j, addr);
+            expect_txn((uint16_t)(p + j), 1u, addr, STEPS[j].reg, 1u);   /* the corrupted read-back */
+            CHECK(fake_reg(0x6Bu) == 0x40u);                       /* really asleep again */
+            CHECK(fake_fifo_active() == 0u);
+        }
+    }
+    /* the sleep write is attempted even if it fails too (nothing more after it) */
+    fake_reset(0x68u);
+    fake_fail_after(3u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_BUS);
+    CHECK(fake_calls() == 5u && mpu6050_address() == 0u);
+    /* a failed init leaves drain unusable; a good init afterwards recovers */
+    fake_reset(0x68u);
+    fake_fail_after(5u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_BUS);
+    fake_fail_after(0xFFFFu);
+    fake_clear_log();
+    {
+        cctx_t c;
+        cctx_init(&c, 0u, NULL);
+        CHECK(drain(&c) == MPU6050_ERR_BUS && fake_calls() == 0u);
+        CHECK(mpu6050_init(NULL) == MPU6050_OK && mpu6050_address() == 0x68u);
+        CHECK(fake_push_samples(2u) == 2u);
+        CHECK(drain(&c) == 2 && c.bad == 0u && c.n == 2u);
+    }
+}
+
+/** Re-init flushes samples; the axes pointer given to init is used by drain. */
+static void t_init_state(void)
+{
+    cctx_t c;
+    ready(0x68u, NULL);
+    CHECK(fake_push_samples(9u) == 9u);
+    CHECK(mpu6050_init(NULL) == MPU6050_OK);                 /* steps 4+11 flush the FIFO */
+    CHECK(fake_fifo_bytes() == 0u);
+    cctx_init(&c, fake_next_seq(), NULL);
+    (void)fake_push_samples(5u);
+    CHECK(drain(&c) == 5 && c.bad == 0u);
+    ready(0x69u, &AX_CYC);
+    cctx_init(&c, 0u, &AX_CYC);
+    (void)fake_push_samples(20u);
+    CHECK(drain(&c) == 16 && c.bad == 0u && c.n == 16u);
+    CHECK(g_ov == 0u && g_more == false);
+    expect_txn(0u, 1u, 0x69u, 0x3Au, 1u);
+}
+
+/* ---------------------------------------------------------------- drain */
+
+/** Fresh driver state / failed init: drain does nothing and reports ERR_BUS without any HAL call. */
+static void t_guards(void)
+{
+    cctx_t c;
+    cctx_init(&c, 0u, NULL);
+    fake_reset(0x68u);
+    CHECK(drain(&c) == MPU6050_ERR_BUS);
+    CHECK(fake_calls() == 0u && g_ov == 0u && g_more == false && c.n == 0u);
+    fake_reset(0u);
+    CHECK(mpu6050_init(NULL) == MPU6050_ERR_SENSOR);
+    fake_clear_log();
+    CHECK(drain(&c) == MPU6050_ERR_BUS);
+    CHECK(fake_calls() == 0u && g_ov == 0u && g_more == false);
+    CHECK(mpu6050_drain(on_sample, &c, NULL, NULL) == MPU6050_ERR_BUS && fake_calls() == 0u);
+}
+
+/** Fill levels around the burst / call limits: counts, order, HAL call sequence, leftovers. */
+static void t_drain_levels(void)
+{
+    static const uint16_t lv[] = {0u, 1u, 2u, 5u, 15u, 16u, 17u, 31u, 32u, 33u, 47u, 48u, 49u, 63u,
+                                  64u, 65u, 79u, 80u, 81u, 100u, 150u, 170u};
+    uint8_t i;
+    for (i = 0u; i < (uint8_t)(sizeof lv / sizeof lv[0]); i++) {
+        uint16_t n = lv[i];
+        uint16_t del;
+        uint8_t bursts;
+        uint8_t b;
+        bool more;
+        uint16_t rem;
+        uint16_t sum;
+        uint8_t guard;
+        uint8_t addr = ((i & 1u) != 0u) ? 0x69u : 0x68u;
+        cctx_t c;
+        const board_axes_t *ax = ((i % 3u) == 0u) ? &AX_CYC : NULL;
+        g_c1 = n;
+        ready(addr, ax);
+        cctx_init(&c, 0u, ax);
+        CHECK(fake_push_samples(n) == n);
+        fake_clear_log();
+        model_drain(n, &del, &bursts, &more);
+        CHECK(drain(&c) == (int16_t)del);
+        CHECK(g_ov == 0u);
+        CHECK(g_more == more);
+        CHECK(c.n == del && c.bad == 0u && c.seq == del);
+        CHECK(fake_log_count() == (uint16_t)(2u + 2u * bursts));
+        expect_txn(0u, 1u, addr, 0x3Au, 1u);              /* INT_STATUS first */
+        expect_txn(1u, 1u, addr, 0x72u, 2u);              /* then FIFO_COUNT, 2-byte burst */
+        rem = n;
+        for (b = 0u; b < bursts; b++) {
+            uint8_t k = (uint8_t)((rem < 16u) ? rem : 16u);
+            g_c2 = b;
+            expect_txn((uint16_t)(2u + 2u * b), 1u, addr, 0x74u, (uint8_t)(6u * k));
+            expect_txn((uint16_t)(3u + 2u * b), 1u, addr, 0x72u, 2u);
+            rem = (uint16_t)(rem - k);
+        }
+        CHECK(fake_fifo_bytes() == (uint16_t)(6u * (n - del)));
+        /* keep draining: everything arrives once, in order, never an overrun */
+        sum = del;
+        for (guard = 0u; guard < 12u; guard++) {
+            int16_t r = drain(&c);
+            CHECK(r >= 0 && g_ov == 0u);
+            sum = (uint16_t)(sum + (uint16_t)r);
+            if (r == 0) { break; }
+        }
+        CHECK(sum == n && c.n == n && c.bad == 0u && fake_fifo_bytes() == 0u);
+    }
+}
+
+/** A partial sample (count not a multiple of 6) stays in the FIFO for the next drain. */
+static void t_drain_partial(void)
+{
+    cctx_t c;
+    uint8_t s[6];
+    uint8_t addr = 0x68u;
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(3u);
+    fake_sample_bytes(3u, s);
+    CHECK(fake_push_bytes(s, 4u) == 4u);                   /* 4 bytes of the next sample */
+    fake_clear_log();
+    CHECK(drain(&c) == 3 && c.bad == 0u && c.n == 3u);
+    expect_txn(2u, 1u, addr, 0x74u, 18u);                  /* exactly 3 samples read, not 22 bytes */
+    CHECK(fake_fifo_bytes() == 4u);
+    CHECK(drain(&c) == 0 && c.n == 3u && fake_fifo_bytes() == 4u);   /* still partial */
+    CHECK(g_ov == 0u && g_more == false);
+    CHECK(fake_push_bytes(&s[4], 2u) == 2u);
+    CHECK(drain(&c) == 1 && c.bad == 0u && c.n == 4u && c.seq == 4u);
+    CHECK(fake_fifo_bytes() == 0u);
+    /* 5 bytes only: nothing */
+    ready(addr, NULL);
+    CHECK(fake_push_bytes(s, 5u) == 5u);
+    fake_clear_log();
+    CHECK(drain(&c) == 0 && fake_log_count() == 2u && fake_fifo_bytes() == 5u);
+    CHECK(g_ov == 0u && g_more == false);
+}
+
+/** Overflow by INT_STATUS bit 4 and by count >= 1024; the three USER_CTRL writes; clean data after. */
+static void t_drain_overflow(void)
+{
+    cctx_t c;
+    uint8_t v;
+    uint8_t addr = 0x68u;
+    uint8_t s[6];
+    for (v = 0u; v < 3u; v++) {
+        g_c1 = v;
+        ready(addr, NULL);
+        cctx_init(&c, 0u, NULL);
+        if (v == 0u) {                                    /* real overflow: flag and count 1024 */
+            CHECK(fake_push_samples(171u) == 171u);
+            CHECK(fake_dropped() == 2u);
+        } else if (v == 1u) {                             /* flag only, count < 1024 */
+            (void)fake_push_samples(5u);
+            fake_set_int_status(0x10u);
+        } else {                                          /* count == 1024, flag clear */
+            (void)fake_push_samples(170u);
+            fake_sample_bytes(170u, s);
+            CHECK(fake_push_bytes(s, 4u) == 4u);
+            CHECK(fake_dropped() == 0u && fake_reg(0x3Au) == 0u);
+        }
+        fake_clear_log();
+        CHECK(drain(&c) == 0);
+        CHECK(g_ov == 1u && g_more == false && c.n == 0u);
+        CHECK(fake_log_count() == 5u);
+        expect_txn(0u, 1u, addr, 0x3Au, 1u);
+        expect_txn(1u, 1u, addr, 0x72u, 2u);
+        expect_write(2u, addr, 0x6Au, 0x00u);
+        expect_write(3u, addr, 0x6Au, 0x04u);
+        expect_write(4u, addr, 0x6Au, 0x40u);
+        CHECK(fake_fifo_bytes() == 0u);
+        CHECK(fake_reg(0x6Au) == 0x40u && fake_fifo_active() == 1u);
+        /* clean aligned data afterwards, no second overrun */
+        cctx_init(&c, fake_next_seq(), NULL);
+        (void)fake_push_samples(10u);
+        CHECK(drain(&c) == 10 && g_ov == 0u && g_more == false && c.bad == 0u && c.n == 10u);
+        CHECK(drain(&c) == 0 && g_ov == 0u);
+    }
+    /* other INT_STATUS bits do not count as overflow */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(3u);
+    fake_set_int_status(0xEFu);
+    CHECK(drain(&c) == 3 && g_ov == 0u && c.bad == 0u);
+    /* 1023 bytes is not an overflow: 170 whole samples, 4 bursts, more */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(170u);
+    fake_sample_bytes(170u, s);
+    (void)fake_push_bytes(s, 3u);
+    CHECK(fake_fifo_bytes() == 1023u);
+    CHECK(drain(&c) == 64 && g_ov == 0u && g_more == true && c.bad == 0u);
+    /* each of the three reset writes failing gives ERR_BUS, nothing after it */
+    for (v = 0u; v < 3u; v++) {
+        g_c1 = (uint16_t)(10u + v);
+        ready(addr, NULL);
+        (void)fake_push_samples(171u);
+        fake_clear_log();
+        fake_fail_after((uint16_t)(2u + v));
+        CHECK(drain(&c) == MPU6050_ERR_BUS);
+        CHECK(fake_calls() == (uint16_t)(3u + v));
+    }
+    /* INT_STATUS bus error / count bus error on the way */
+    for (v = 0u; v < 2u; v++) {
+        ready(addr, NULL);
+        (void)fake_push_samples(171u);
+        fake_clear_log();
+        fake_fail_after(v);
+        CHECK(drain(&c) == MPU6050_ERR_BUS && fake_calls() == (uint16_t)(v + 1u));
+    }
+}
+
+/** Samples arriving between bursts: re-read rules, count >= 1024 at a re-read, order preserved. */
+static void t_drain_reread(void)
+{
+    cctx_t c;
+    uint8_t addr = 0x68u;
+    uint8_t s[6];
+    uint8_t v;
+    /* (a) the FIFO overflows during the drain: stop after the burst, more, next call overruns */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(17u);
+    fake_set_arrivals(170u, 170u);
+    fake_clear_log();
+    CHECK(drain(&c) == 16 && g_more == true && g_ov == 0u && c.bad == 0u && c.n == 16u);
+    CHECK(fake_log_count() == 4u);                         /* INT, COUNT, burst, re-read, nothing more */
+    expect_txn(2u, 1u, addr, 0x74u, 96u);
+    expect_txn(3u, 1u, addr, 0x72u, 2u);
+    fake_set_arrivals(0u, 0u);
+    CHECK(drain(&c) == 0 && g_ov == 1u && g_more == false);
+    CHECK(fake_fifo_bytes() == 0u);
+    /* (b) re-read count is exactly 1024 with no flag set */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(16u);
+    fake_sample_bytes(16u, s);
+    (void)fake_push_bytes(s, 4u);
+    fake_set_arrivals(170u, 170u);
+    fake_clear_log();
+    CHECK(drain(&c) == 16 && g_more == true && g_ov == 0u);
+    CHECK(fake_fifo_bytes() == 1024u && fake_dropped() == 0u && fake_log_count() == 4u);
+    fake_set_arrivals(0u, 0u);
+    fake_clear_log();
+    CHECK(drain(&c) == 0 && g_ov == 1u);                   /* the count rule alone catches it */
+    CHECK(fake_log_count() == 5u);
+    /* (c) steady arrivals of 16 per burst: four bursts, more, in order */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(16u);
+    fake_set_arrivals(16u, 1000u);
+    fake_clear_log();
+    CHECK(drain(&c) == 64 && g_more == true && g_ov == 0u && c.bad == 0u && c.n == 64u);
+    CHECK(fake_log_count() == 10u);
+    for (v = 0u; v < 4u; v++) {
+        expect_txn((uint16_t)(2u + 2u * v), 1u, addr, 0x74u, 96u);
+        expect_txn((uint16_t)(3u + 2u * v), 1u, addr, 0x72u, 2u);
+    }
+    /* (d) a re-read of < 16 whole samples stops the drain: 20 + 5 arriving -> 16, then 9 left */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(20u);
+    fake_set_arrivals(5u, 5u);
+    fake_clear_log();
+    CHECK(drain(&c) == 16 && g_more == false && c.bad == 0u);
+    CHECK(fake_log_count() == 4u && fake_fifo_bytes() == 54u);
+    fake_set_arrivals(0u, 0u);
+    CHECK(drain(&c) == 9 && c.bad == 0u && c.n == 25u);
+    /* (e) 16 left after a burst means another burst: 32 pushed, 2 bursts */
+    ready(addr, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(32u);
+    fake_clear_log();
+    CHECK(drain(&c) == 32 && g_more == false && fake_log_count() == 6u);
+}
+
+/** Bus errors before, during and after a burst. */
+static void t_drain_bus(void)
+{
+    cctx_t c;
+    uint8_t kk;
+    static const uint16_t exp_deliv[6] = {0u, 0u, 0u, 16u, 16u, 32u};
+    for (kk = 0u; kk < 6u; kk++) {
+        g_c1 = kk;
+        ready(0x68u, NULL);
+        cctx_init(&c, 0u, NULL);
+        (void)fake_push_samples(40u);
+        fake_clear_log();
+        fake_fail_after(kk);
+        CHECK(drain(&c) == MPU6050_ERR_BUS);
+        CHECK(fake_calls() == (uint16_t)(kk + 1u));
+        CHECK(c.n == exp_deliv[kk] && c.bad == 0u);        /* samples before the error stay delivered */
+        fake_fail_after(0xFFFFu);
+        if (kk <= 2u) {
+            CHECK(drain(&c) == 32 && c.bad == 0u && c.n == 32u);   /* nothing was lost */
+        }
+    }
+    /* before init is covered by t_guards; a dead bus after init */
+    ready(0x68u, NULL);
+    cctx_init(&c, 0u, NULL);
+    fake_nack_all(1u);
+    CHECK(drain(&c) == MPU6050_ERR_BUS && fake_calls() == 1u);
+    fake_nack_all(0u);
+    CHECK(drain(&c) == 0);
+}
+
+/** NULL overrun / more pointers must be accepted in every path. */
+static void t_null_ptrs(void)
+{
+    cctx_t c;
+    uint8_t ov = 0x77u;
+    bool more = false;
+    ready(0x68u, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(5u);
+    CHECK(mpu6050_drain(on_sample, &c, NULL, NULL) == 5 && c.n == 5u && c.bad == 0u);
+    (void)fake_push_samples(100u);
+    CHECK(mpu6050_drain(on_sample, &c, &ov, NULL) == 64 && ov == 0u);   /* more would be set */
+    (void)fake_push_samples(44u);                                       /* 36 + 44 = 80 queued */
+    CHECK(mpu6050_drain(on_sample, &c, NULL, &more) == 64 && more == true && c.bad == 0u);
+    ready(0x68u, NULL);
+    (void)fake_push_samples(171u);
+    CHECK(mpu6050_drain(on_sample, &c, NULL, NULL) == 0 && fake_fifo_bytes() == 0u);
+    (void)fake_push_samples(171u);
+    CHECK(mpu6050_drain(on_sample, &c, &ov, NULL) == 0 && ov == 1u);
+    (void)fake_push_samples(171u);
+    more = true;
+    CHECK(mpu6050_drain(on_sample, &c, NULL, &more) == 0 && more == false);
+}
+
+/* ---------------------------------------------------------------- soak */
+
+static uint32_t g_rng;
+
+/**
+ * xorshift32 pseudo-random generator (deterministic, no libc rand).
+ *
+ * @return Next 32-bit value.
+ */
+static uint32_t rnd(void)
+{
+    g_rng ^= g_rng << 13;
+    g_rng ^= g_rng >> 17;
+    g_rng ^= g_rng << 5;
+    return g_rng;
+}
+
+/**
+ * Random push / drain interleavings against an independent counting model of the FIFO.
+ *
+ * @param ax Axis table or NULL.
+ * @param addr Sensor address.
+ * @param seed Random seed (non-zero).
+ * @param rounds Number of random operations.
+ * @return None.
+ */
+static void soak(const board_axes_t *ax, uint8_t addr, uint32_t seed, uint16_t rounds)
+{
+    cctx_t c;
+    uint16_t m_n = 0u;          /* whole samples the model says sit in the FIFO */
+    uint8_t m_over = 0u;        /* an overflow happened since the last reset */
+    uint16_t r;
+    g_rng = seed;
+    ready(addr, ax);
+    cctx_init(&c, 0u, ax);
+    for (r = 0u; r < rounds; r++) {
+        uint32_t op = rnd() % 10u;
+        g_c1 = r;
+        if (op < 5u || op == 9u) {
+            uint16_t k = (op == 9u) ? (uint16_t)(60u + (rnd() % 140u)) : (uint16_t)(rnd() % 24u);
+            (void)fake_push_samples(k);
+            if (!m_over) {
+                m_n = (uint16_t)(m_n + k);
+                if (m_n > 170u) { m_over = 1u; }
+            }
+        } else {
+            uint16_t del;
+            uint8_t bursts;
+            bool more;
+            int16_t ret;
+            uint16_t before = c.n;
+            ret = drain(&c);
+            if (m_over) {
+                CHECK(ret == 0 && g_ov == 1u && g_more == false);
+                CHECK(fake_fifo_bytes() == 0u && c.n == before);
+                m_over = 0u;
+                m_n = 0u;
+                c.seq = fake_next_seq();                    /* what was queued is gone */
+            } else {
+                model_drain(m_n, &del, &bursts, &more);
+                CHECK(ret == (int16_t)del && g_ov == 0u && g_more == more);
+                CHECK((uint16_t)(c.n - before) == del && c.bad == 0u);
+                m_n = (uint16_t)(m_n - del);
+                CHECK(fake_fifo_bytes() == (uint16_t)(6u * m_n));
+                CHECK(c.seq == (uint16_t)(fake_next_seq() - m_n));
+            }
+        }
+    }
+    CHECK(c.bad == 0u);
+}
+
+/** Soak with several axis tables and addresses. */
+static void t_soak(void)
+{
+    uint16_t rounds;
+#ifdef __AVR__
+    rounds = 500u;
+#else
+    rounds = 6000u;
+#endif
+    soak(NULL, 0x68u, 0x1234567u, rounds);
+    soak(&AX_CYC, 0x69u, 0xC0FFEE1u, rounds);
+    soak(&AX_ID, 0x68u, 0x2545F491u, rounds);
+}
+
+/* ---------------------------------------------------------------- main */
+
+/**
+ * Run every group; exit 0 only if no check failed.
+ *
+ * @return 0 on the host when all pass (on sim16 sim16_exit stops the CPU).
+ */
+int main(void)
+{
+    sim16_init();
+    printf("sizeof(int)=%u\n", (unsigned)sizeof(int));
+    group_begin("pre-init guards"); t_guards(); group_end();
+    group_begin("unpack values"); t_unpack_values(); group_end();
+    group_begin("unpack axes"); t_unpack_axes(); group_end();
+    group_begin("fake self-check"); t_fake_self(); group_end();
+    group_begin("init@0x68"); t_init_ok(0x68u); group_end();
+    group_begin("init@0x69"); t_init_ok(0x69u); group_end();
+    group_begin("init probe"); t_init_probe(); group_end();
+    group_begin("init faults"); t_init_faults(); group_end();
+    group_begin("init state"); t_init_state(); group_end();
+    group_begin("drain levels"); t_drain_levels(); group_end();
+    group_begin("drain partial"); t_drain_partial(); group_end();
+    group_begin("drain overflow"); t_drain_overflow(); group_end();
+    group_begin("drain re-read"); t_drain_reread(); group_end();
+    group_begin("drain bus errors"); t_drain_bus(); group_end();
+    group_begin("NULL pointers"); t_null_ptrs(); group_end();
+    group_begin("soak"); t_soak(); group_end();
+    if (g_fails != 0u) {
+        printf("mpu6050 tests: %u of %lu checks FAILED\n", (unsigned)g_fails, (unsigned long)g_checks);
+    } else {
+        printf("mpu6050 tests: all groups passed (%lu checks)\n", (unsigned long)g_checks);
+    }
+    sim16_exit((int16_t)((g_fails != 0u) ? 1 : 0));
+    return (g_fails != 0u) ? 1 : 0;
+}
+// [END AI-GENERATED]
