@@ -20,7 +20,7 @@ Things we agreed to fix later. Big fixes, not blockers for bench testing.
   - Pull-ups: measure SDA/SCL to VCC on the unpowered SEN0142; drop R1/R2 if the parallel value falls under ~1 kΩ.
   - Mode 2: expect "x,y,z" at 100 Hz, about +512 on the axis pointing up. "NO MPU6050 WHO=0xNN" means no chip
     (00) or a clone (70/72/98: tell the agent, the driver accepts only 0x68).
-  - Tilt test (BENCH C-8): fix `BOARD_AXES` in `firmware/src/board_axes.h` and mode 3's `LED_FLIP_X/Y`.
+  - Tilt test (BENCH C-8): fix `BOARD_AXES` in `firmware/src/board_axes.h` and mode 3's `LED_SWAP_XY` (set first if the axes are crossed) and `LED_FLIP_X/Y`.
   - Double tap: tune `TAP_THS` (768 = 1.5 g) on the real board with modes 2/3 (prints "TAP").
   - Training data: the MPU6050 is noisier (400 vs 220 µg/√Hz) and filters differently; re-record a check set
     before trusting a model trained on LIS3DH recordings.

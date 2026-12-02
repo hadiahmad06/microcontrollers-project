@@ -732,4 +732,5 @@ which person.
 | firmware/test/mpu6050/test_mpu6050.c | `expect_reset`, `expect_fresh`, `t_drain_bus` (rewritten, MPU-2T) | Checks the FIFO reset after a failed burst, the deferred resync call, and clean samples afterwards | 2026-12-02 | agent |
 | firmware/test/mpu6050/fake_mpu6050.c | `fake_fail_window`, `admit`, `fake_fail_after` (changes, MPU-2T) | NACK window fault: the bus fails for L calls after N good ones, then works again | 2026-12-02 | agent |
 | firmware/test/mpu6050/standin/mpu6050.c | `fifo_reset`, `mpu6050_init`, `mpu6050_drain` (changes, MPU-2T) | Spec stand-in updated to the amended drain rule (test-only) | 2026-12-02 | agent |
+| firmware/app/main.c | `level_draw` (change), `LED_SWAP_XY` macro | Mode 3: optionally swap sensor X/Y before the LED_FLIP_X/Y flips (sensor mounted at 90 degrees to the matrix) | 2026-12-02 | agent |
 | (note) | firmware/src/lis3dh.*, firmware/test/lis3dh/*, lis3dh_hal_pic24.c rows above | Files removed in the MPU6050 swap; rows kept as history | 2026-12-02 | agent |

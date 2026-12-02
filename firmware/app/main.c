@@ -15,7 +15,7 @@
  *      Z (change from rest) sets its size and colour like a heat map: blue (-Z) / green (rest) / red (+Z).
  *      Also prints "x,y,z" per sample and "TAP" on UART1 like mode 2.
  *      Double tap = re-zero (brief white flash). Marble style: rolls downhill, lags behind a push
- *      (LED_FLIP_X / LED_FLIP_Y, see the ORIENTATION note below).
+ *      (LED_SWAP_XY / LED_FLIP_X / LED_FLIP_Y, see the ORIENTATION note below).
  *
  *   4: RECORD: gesture library with raw streaming on (same as main_record.c) for tools/recorder.py over
  *      UART1 / HC-06 Bluetooth; the matrix also shows the on-device class icon (synthetic model: meaningless)
@@ -130,7 +130,13 @@ static uint16_t s_sample_ms;
  * either board is rotated or remounted (slow tilt: blob must roll downhill on each axis; flip the axis that goes
  * uphill). The flags fix the display only; the gesture pipeline uses the sensor axes through BOARD_AXES
  * (board_axes.h, BENCH C-8), which this test does not set.
+ * LED_SWAP_XY = 1 swaps the axes first: sensor Y tilt moves the blob along the columns and sensor X along the
+ * rows (use it when the sensor is mounted at 90 degrees to the matrix). LED_FLIP_X / LED_FLIP_Y then act on the
+ * screen directions (X = columns, left/right; Y = rows, up/down), so set the swap first, then fix the flips.
  */
+#ifndef LED_SWAP_XY
+#define LED_SWAP_XY 0
+#endif
 #ifndef LED_FLIP_X
 #define LED_FLIP_X 0
 #endif
@@ -233,8 +239,13 @@ static void level_draw(bool flash)
         return;
     }
 
+#if LED_SWAP_XY
+    cx = 56 + ((int32_t)s_filt[1] * 16) / LEVEL_COUNTS_PER_PX;   /* swapped: Y -> column, left to right */
+    cy = 56 + ((int32_t)s_filt[0] * 16) / LEVEL_COUNTS_PER_PX;   /* swapped: X -> row, top to bottom */
+#else
     cx = 56 + ((int32_t)s_filt[0] * 16) / LEVEL_COUNTS_PER_PX;   /* X -> column, left to right */
     cy = 56 + ((int32_t)s_filt[1] * 16) / LEVEL_COUNTS_PER_PX;   /* Y -> row, top to bottom */
+#endif
 #if LED_FLIP_X
     cx = 112 - cx;
 #endif
