@@ -7,6 +7,7 @@
 static uint8_t s_addr;
 static uint8_t s_who;
 static const board_axes_t *s_axes;
+static bool s_resync;   /* a FIFO reset after a failed burst did not go through (spec section 4) */
 
 /**
  * Write a register then read it back.
@@ -21,6 +22,19 @@ static int8_t verify(uint8_t reg, uint8_t val)
     if (mpu6050_hal_write(s_addr, reg, val) < 0) { return -1; }
     if (mpu6050_hal_read(s_addr, reg, &b, 1u) < 0) { return -1; }
     return (b == val) ? 0 : -1;
+}
+
+/**
+ * FIFO reset: USER_CTRL = 0x00, 0x04, 0x40, no read-back, stop at the first failing write.
+ *
+ * @return 0, or -1 on a bus error.
+ */
+static int8_t fifo_reset(void)
+{
+    if (mpu6050_hal_write(s_addr, 0x6Au, 0x00u) < 0) { return -1; }
+    if (mpu6050_hal_write(s_addr, 0x6Au, 0x04u) < 0) { return -1; }
+    if (mpu6050_hal_write(s_addr, 0x6Au, 0x40u) < 0) { return -1; }
+    return 0;
 }
 
 /**
@@ -49,6 +63,7 @@ int8_t mpu6050_init(const board_axes_t *axes)
     s_axes = axes;
     s_addr = 0u;
     s_who = 0u;
+    s_resync = false;
     for (i = 0u; i < 2u; i++) {
         if (mpu6050_hal_read(cand[i], 0x75u, &b, 1u) < 0) { continue; }
         s_who = b;
@@ -103,13 +118,17 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
     if (overrun != NULL) { *overrun = 0u; }
     if (more != NULL) { *more = false; }
     if (s_addr == 0u) { return MPU6050_ERR_BUS; }
+    if (s_resync) {
+        if (overrun != NULL) { *overrun = 1u; }
+        if (fifo_reset() < 0) { return MPU6050_ERR_BUS; }
+        s_resync = false;
+        return 0;
+    }
     if (mpu6050_hal_read(s_addr, 0x3Au, &st, 1u) < 0) { return MPU6050_ERR_BUS; }
     if (read_count(&count) < 0) { return MPU6050_ERR_BUS; }
     if ((st & 0x10u) != 0u || count >= 1024u) {
         if (overrun != NULL) { *overrun = 1u; }
-        if (mpu6050_hal_write(s_addr, 0x6Au, 0x00u) < 0) { return MPU6050_ERR_BUS; }
-        if (mpu6050_hal_write(s_addr, 0x6Au, 0x04u) < 0) { return MPU6050_ERR_BUS; }
-        if (mpu6050_hal_write(s_addr, 0x6Au, 0x40u) < 0) { return MPU6050_ERR_BUS; }
+        if (fifo_reset() < 0) { return MPU6050_ERR_BUS; }
         return 0;
     }
     n = (uint16_t)(count / 6u);
@@ -119,7 +138,11 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
         if (first) { if (n == 0u) { break; } } else { if (n < MPU6050_BURST_MAX) { break; } }
         if (bursts == 4u) { if (more != NULL) { *more = true; } break; }
         k = (uint8_t)((n < MPU6050_BURST_MAX) ? n : MPU6050_BURST_MAX);
-        if (mpu6050_hal_read(s_addr, 0x74u, buf, (uint8_t)(6u * k)) < 0) { return MPU6050_ERR_BUS; }
+        if (mpu6050_hal_read(s_addr, 0x74u, buf, (uint8_t)(6u * k)) < 0) {
+            if (overrun != NULL) { *overrun = 1u; }
+            if (fifo_reset() < 0) { s_resync = true; }
+            return MPU6050_ERR_BUS;
+        }
         for (j = 0u; j < k; j++) {
             int16_t s[3];
             mpu6050_unpack(&buf[6u * j], s_axes, s);

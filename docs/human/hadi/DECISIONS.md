@@ -136,3 +136,8 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "SEN0142" (answered to: "Which MPU6050 board do you have?")
 - Context: pin order and AD0 default are not stated on the DFRobot wiki; the schematic pinout must be checked against the board's silkscreen. Firmware probes 0x68 and 0x69.
 - Supersedes: none
+
+## 2026-12-02: Reset the MPU6050 FIFO after a failed FIFO read
+- Statement: "Yes, add the fix" (answered to: "if a FIFO read fails partway, reset the FIFO, like the overflow path already does. Should I make that change?")
+- Context: on the bench the level display went haywire after a glitch; a part-read left the FIFO misaligned and every later sample was garbage.
+- Supersedes: none (extends CONTRACTS.md C1.6)

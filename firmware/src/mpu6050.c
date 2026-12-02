@@ -44,6 +44,8 @@ static const board_axes_t s_identity = { {0u, 1u, 2u}, {1, 1, 1} };
 static const board_axes_t *s_axes = &s_identity;
 static uint8_t s_addr;                                        /* 0 until init succeeds */
 static uint8_t s_who;                                         /* last WHO_AM_I read by the probe */
+static bool    s_resync;                                      /* 1: a FIFO read failed and the FIFO could not be
+                                                                 reset yet; the next drain resets it first */
 static uint8_t s_stage[MPU6050_BURST_MAX * BYTES_PER_SAMPLE]; /* drain staging, 96 B (C1.10) */
 
 /**
@@ -111,6 +113,7 @@ int8_t mpu6050_init(const board_axes_t *axes)
 
     s_axes = (axes != 0) ? axes : &s_identity;
     s_addr = 0u;
+    s_resync = false;                  /* init resets the FIFO itself (step 11) */
     s_who = 0u;
 
     /* Probe 0x68 (AD0 low) then 0x69 (AD0 high) ([PS] 6.4); the first that answers WHO_AM_I = 0x68 wins. */
@@ -253,6 +256,17 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
     if (more != 0)    { *more = false; }
     if (s_addr == 0u) { return MPU6050_ERR_BUS; }  /* no successful init: no HAL call */
 
+    if (s_resync) {
+        /* An earlier FIFO read failed part-way and its reset failed too: the byte stream may be off by 1..5 bytes,
+         * so every later sample would be garbage. Reset now and report the dropped samples as an overrun. */
+        if (overrun != 0) { *overrun = 1u; }
+        if (fifo_reset() < 0) {
+            return MPU6050_ERR_BUS;
+        }
+        s_resync = false;
+        return 0;
+    }
+
     if (mpu6050_hal_read(s_addr, REG_INT_STATUS, &st, 1u) < 0) {
         return MPU6050_ERR_BUS;
     }
@@ -284,6 +298,11 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
 
         /* One burst of 6*k bytes from FIFO_R_W: every byte comes from the FIFO ([RM] 4.33). */
         if (mpu6050_hal_read(s_addr, REG_FIFO_R_W, s_stage, (uint8_t)(k * BYTES_PER_SAMPLE)) < 0) {
+            /* Bytes may already have left the FIFO, so it is no longer aligned to 6-byte samples (bench 2026-12-02:
+             * one I2C glitch turned every later sample into garbage). Drop the FIFO now; if the bus is still down,
+             * the next call resets it first. The samples of this burst are lost: report an overrun. */
+            if (overrun != 0) { *overrun = 1u; }
+            s_resync = (fifo_reset() < 0);
             return MPU6050_ERR_BUS;
         }
         for (j = 0u; j < k; j++) {

@@ -728,4 +728,8 @@ which person.
 | firmware/test/gesture/run_tests.py | `spike`, `dtap`, `ref_windows_sched`, `window_events`, `mask_events`, `chk_tap_opens`, `chk_tap_spacing` | Tap scenarios: TapRef-based expectations for the window latch and the events mask, tap spacing boundaries | 2026-12-02 | agent |
 | firmware/test/gesture/run_tests.py | `chk_events`, `gen_stream`, `ctx_of`, `check_windows`, `chk_init`, `chk_overrun` (changes) | Existing scenarios adapted to the MPU6050 (addresses 0x68/0x69, whole-FIFO overflow loss, OVR 1) | 2026-12-02 | agent |
 | firmware/test/gesture/Makefile | (build rules, changes) | Links mpu6050.c and tap.c; RT_ARGS passes through to run_tests.py | 2026-12-02 | agent |
+| firmware/src/mpu6050.c | `mpu6050_drain`, `mpu6050_init` (changes, MPU-2) | Reset the FIFO after a failed FIFO burst read (now, or at the next drain if the bus is still down) and report an overrun; init clears the pending reset | 2026-12-02 | agent |
+| firmware/test/mpu6050/test_mpu6050.c | `expect_reset`, `expect_fresh`, `t_drain_bus` (rewritten, MPU-2T) | Checks the FIFO reset after a failed burst, the deferred resync call, and clean samples afterwards | 2026-12-02 | agent |
+| firmware/test/mpu6050/fake_mpu6050.c | `fake_fail_window`, `admit`, `fake_fail_after` (changes, MPU-2T) | NACK window fault: the bus fails for L calls after N good ones, then works again | 2026-12-02 | agent |
+| firmware/test/mpu6050/standin/mpu6050.c | `fifo_reset`, `mpu6050_init`, `mpu6050_drain` (changes, MPU-2T) | Spec stand-in updated to the amended drain rule (test-only) | 2026-12-02 | agent |
 | (note) | firmware/src/lis3dh.*, firmware/test/lis3dh/*, lis3dh_hal_pic24.c rows above | Files removed in the MPU6050 swap; rows kept as history | 2026-12-02 | agent |

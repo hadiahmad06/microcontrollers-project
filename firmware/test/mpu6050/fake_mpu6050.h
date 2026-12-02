@@ -199,6 +199,16 @@ void fake_nack_all(uint8_t on);
 void fake_fail_after(uint16_t n);
 
 /**
+ * Fault: the next `after` HAL calls succeed, then the next `len` calls are NACKed, then the bus
+ * works again (a one-call glitch is after = n, len = 1). Replaces any earlier fail setting.
+ *
+ * @param after Calls that still succeed.
+ * @param len NACKed calls (0xFFFF = for ever, same as fake_fail_after).
+ * @return None.
+ */
+void fake_fail_window(uint16_t after, uint16_t len);
+
+/**
  * Fault: flip bit 0 of the value returned the nth time this register is read (reads counted from
  * now, one count per byte read from that register address).
  *

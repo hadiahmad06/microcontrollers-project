@@ -9,8 +9,9 @@
  * the drain schedule comes from a closed form over whole samples (model_drain), not from the
  * spec's loop; the soak test keeps its own counting model of the FIFO.
  *
- * Judgement calls where the spec is silent (not asserted): the value of *overrun / *more when a
- * bus error is returned; what a later drain delivers after a burst failed half way.
+ * Judgement calls where the spec is silent (not asserted): *more on a bus error. Amended 2026-12-02
+ * (ticket MPU-2T): a failed FIFO burst resets the FIFO (*overrun = 1) and a failed reset sets a
+ * resync flag, see t_drain_bus.
  */
 #include <stdint.h>
 #include <stdbool.h>
@@ -993,34 +994,156 @@ static void t_drain_reread(void)
     CHECK(drain(&c) == 32 && g_more == false && fake_log_count() == 6u);
 }
 
-/** Bus errors before, during and after a burst. */
+/**
+ * Assert that log entries i .. i + 2 are the FIFO reset: USER_CTRL (0x6A) = 0x00, 0x04, 0x40.
+ *
+ * @param i Index of the first write.
+ * @param addr Expected 7-bit address.
+ * @return None.
+ */
+static void expect_reset(uint16_t i, uint8_t addr)
+{
+    expect_write(i, addr, 0x6Au, 0x00u);
+    expect_write((uint16_t)(i + 1u), addr, 0x6Au, 0x04u);
+    expect_write((uint16_t)(i + 2u), addr, 0x6Au, 0x40u);
+}
+
+/**
+ * After a FIFO reset: the FIFO is empty, ten new samples arrive, and the next drain delivers
+ * exactly those ten (whole, in sequence, no garbage), reads INT_STATUS first, and reports no
+ * overrun.
+ *
+ * @return None.
+ */
+static void expect_fresh(void)
+{
+    cctx_t c;
+    cctx_init(&c, fake_next_seq(), NULL);
+    CHECK(fake_fifo_bytes() == 0u);
+    (void)fake_push_samples(10u);
+    fake_clear_log();
+    CHECK(drain(&c) == 10 && g_ov == 0u && g_more == false && c.n == 10u && c.bad == 0u);
+    CHECK(fake_log_count() == 4u);
+    expect_txn(0u, 1u, 0x68u, 0x3Au, 1u);
+    expect_txn(1u, 1u, 0x68u, 0x72u, 2u);
+    expect_txn(2u, 1u, 0x68u, 0x74u, 60u);
+}
+
+/**
+ * Bus errors before, during and after a burst (spec section 4, amended 2026-12-02): an INT_STATUS
+ * or FIFO_COUNT read error does no reset; a failed FIFO_R_W burst resets the FIFO with
+ * *overrun = 1; if that reset fails too the next call is a reset-only resync call.
+ */
 static void t_drain_bus(void)
 {
     cctx_t c;
     uint8_t kk;
-    static const uint16_t exp_deliv[6] = {0u, 0u, 0u, 16u, 16u, 32u};
+    uint8_t i;
+    const fake_txn_t *t;
+    /* fail_after(kk): the kk-th call (0 based) and every later one is NACKed */
+    static const uint16_t exp_deliv[6]  = {0u, 0u, 0u, 16u, 16u, 32u};   /* delivered by the failed call */
+    static const int16_t  exp_retry[6]  = {32, 32, 0, 16, 0, 8};         /* next call, no reset cases */
+    static const uint16_t exp_total[6]  = {32u, 32u, 0u, 32u, 0u, 40u};
+    /* part 1: the bus stays down for the rest of the failed call */
     for (kk = 0u; kk < 6u; kk++) {
+        uint8_t rst = (uint8_t)((kk == 2u || kk == 4u) ? 1u : 0u);   /* failure on a FIFO_R_W burst */
         g_c1 = kk;
         ready(0x68u, NULL);
         cctx_init(&c, 0u, NULL);
         (void)fake_push_samples(40u);
+        if (rst) { static const uint8_t tail[2] = {0x12u, 0x34u}; (void)fake_push_bytes(tail, 2u); }
         fake_clear_log();
         fake_fail_after(kk);
         CHECK(drain(&c) == MPU6050_ERR_BUS);
-        CHECK(fake_calls() == (uint16_t)(kk + 1u));
         CHECK(c.n == exp_deliv[kk] && c.bad == 0u);        /* samples before the error stay delivered */
-        fake_fail_after(0xFFFFu);
-        if (kk <= 2u) {
-            CHECK(drain(&c) == 32 && c.bad == 0u && c.n == 32u);   /* nothing was lost */
+        if (!rst) {
+            /* INT_STATUS / FIFO_COUNT / re-read error: no reset, no overrun, nothing else done */
+            CHECK(fake_calls() == (uint16_t)(kk + 1u));
+            CHECK(g_ov == 0u);
+            fake_fail_after(0xFFFFu);
+            CHECK(drain(&c) == exp_retry[kk] && g_ov == 0u);   /* a retry delivers the rest, no resync */
+            CHECK(c.n == exp_total[kk] && c.bad == 0u);
+        } else {
+            /* burst error: overrun, the reset's first write is NACKed too (bus down) and ends it */
+            CHECK(g_ov == 1u);
+            CHECK(fake_calls() == (uint16_t)(kk + 2u));
+            CHECK(fake_fifo_bytes() == (uint16_t)(242u - 6u * exp_deliv[kk]));   /* not reset yet */
+            /* bus is back: the next call is the resync call, writes only */
+            fake_fail_after(0xFFFFu);
+            fake_clear_log();
+            CHECK(drain(&c) == 0 && g_ov == 1u && g_more == false);
+            CHECK(fake_calls() == 3u && fake_log_count() == 3u);   /* no INT_STATUS, no FIFO_COUNT read */
+            expect_reset(0u, 0x68u);
+            CHECK(c.n == exp_deliv[kk] && c.bad == 0u);
+            expect_fresh();                                    /* the call after drains normally */
         }
     }
-    /* before init is covered by t_guards; a dead bus after init */
+    /* part 2: a one-call glitch on the burst; the reset itself works */
+    for (i = 0u; i < 2u; i++) {
+        kk = (uint8_t)(2u + 2u * i);
+        g_c1 = kk;
+        g_c2 = 2u;
+        ready(0x68u, NULL);
+        cctx_init(&c, 0u, NULL);
+        (void)fake_push_samples(40u);
+        { static const uint8_t tail[2] = {0x12u, 0x34u}; (void)fake_push_bytes(tail, 2u); }
+        fake_clear_log();
+        fake_fail_window(kk, 1u);
+        CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 1u);
+        CHECK(fake_calls() == (uint16_t)(kk + 4u) && fake_log_count() == (uint16_t)(kk + 4u));
+        expect_txn(kk, 1u, 0x68u, 0x74u, 96u);
+        t = fake_log_get(kk);
+        CHECK((t->flags & FAKE_F_NACK) != 0u);
+        expect_reset((uint16_t)(kk + 1u), 0x68u);               /* three writes, in order, right after */
+        CHECK(c.n == exp_deliv[kk] && c.bad == 0u);             /* earlier bursts stay delivered, in order */
+        CHECK(fake_fifo_bytes() == 0u);                         /* misaligned rest and partial tail gone */
+        expect_fresh();                                         /* only new samples, none lost or garbled */
+    }
+    /* part 3: the resync call itself fails (whole reset, then half of it), then retries */
+    g_c1 = 3u;
+    ready(0x68u, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(40u);
+    fake_clear_log();
+    fake_fail_after(2u);                                        /* burst fails, bus down: resync pending */
+    CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 1u);
+    fake_clear_log();
+    fake_fail_after(0u);                                        /* still down */
+    CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 1u && c.n == 0u);
+    CHECK(fake_calls() == 1u);                                  /* one reset write, nothing else */
+    expect_write(0u, 0x68u, 0x6Au, 0x00u);
+    fake_clear_log();
+    fake_fail_after(1u);                                        /* 0x00 goes through, 0x04 is NACKed */
+    CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 1u && c.n == 0u);
+    CHECK(fake_calls() == 2u);
+    expect_write(0u, 0x68u, 0x6Au, 0x00u);
+    expect_write(1u, 0x68u, 0x6Au, 0x04u);
+    fake_fail_after(0xFFFFu);
+    fake_clear_log();
+    CHECK(drain(&c) == 0 && g_ov == 1u && g_more == false);     /* the retry: full reset, writes only */
+    CHECK(fake_log_count() == 3u && fake_calls() == 3u);
+    expect_reset(0u, 0x68u);
+    expect_fresh();
+    /* part 4: mpu6050_init clears a pending resync */
+    g_c1 = 4u;
+    ready(0x68u, NULL);
+    cctx_init(&c, 0u, NULL);
+    (void)fake_push_samples(40u);
+    fake_clear_log();
+    fake_fail_after(2u);
+    CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 1u);
+    fake_fail_after(0xFFFFu);
+    CHECK(mpu6050_init(NULL) == MPU6050_OK);
+    expect_fresh();                                             /* first drain reads INT_STATUS first */
+    /* a dead bus after init: no reset, no overrun, the next call is a normal drain */
+    g_c1 = 5u;
     ready(0x68u, NULL);
     cctx_init(&c, 0u, NULL);
     fake_nack_all(1u);
-    CHECK(drain(&c) == MPU6050_ERR_BUS && fake_calls() == 1u);
+    CHECK(drain(&c) == MPU6050_ERR_BUS && g_ov == 0u && fake_calls() == 1u);
     fake_nack_all(0u);
-    CHECK(drain(&c) == 0);
+    fake_clear_log();
+    CHECK(drain(&c) == 0 && g_ov == 0u && fake_log_count() == 2u);
 }
 
 /** NULL overrun / more pointers must be accepted in every path. */

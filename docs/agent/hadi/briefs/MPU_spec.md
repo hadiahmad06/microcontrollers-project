@@ -84,6 +84,10 @@ is treated as +1; a negated -2048 is clamped to 2047.
 ```
 *overrun = 0 and *more = false (when the pointers are not NULL)
 if s_addr == 0: return MPU6050_ERR_BUS        (no HAL call at all)
+if s_resync:                                  (amended 2026-12-02; init clears s_resync)
+    *overrun = 1
+    FIFO reset (three writes; error -> return ERR_BUS, s_resync stays true)
+    s_resync = false; return 0                (no INT_STATUS or FIFO_COUNT read on this call)
 read INT_STATUS (0x3A, 1 byte)                (HAL error -> return MPU6050_ERR_BUS)
 read FIFO_COUNT (0x72, 2-byte burst: H then L; count = H*256 + L)   (error -> ERR_BUS)
 if (INT_STATUS bit 4 FIFO_OFLOW_INT is set) or count >= 1024:
@@ -97,7 +101,9 @@ loop:
     else:      stop when n < 16
     if bursts == 4: *more = true; stop        (at most 4 bursts = 64 samples per call)
     k = min(n, 16)
-    one HAL read of 6*k bytes from FIFO_R_W (0x74) into the 96 B staging buffer   (error -> return ERR_BUS)
+    one HAL read of 6*k bytes from FIFO_R_W (0x74) into the 96 B staging buffer
+        error -> *overrun = 1; FIFO reset (USER_CTRL 0x00, 0x04, 0x40); if the reset fails, s_resync = true;
+                 return ERR_BUS                (amended 2026-12-02: a part-read leaves the FIFO misaligned)
     unpack each 6-byte group in order and call cb(sample, ctx) once per sample, strictly in order
     total += k; bursts += 1; first = false
     re-read FIFO_COUNT (2-byte burst at 0x72) (error -> return ERR_BUS)

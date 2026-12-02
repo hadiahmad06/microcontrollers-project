@@ -58,10 +58,13 @@ void mpu6050_unpack(const uint8_t raw[6], const board_axes_t *axes, int16_t out[
 
 /**
  * Drain the FIFO (spec section 4: C1.4, C1.6): at most 4 bursts of <= 16 samples per call, samples delivered
- * strictly in order. On a FIFO overflow the FIFO is reset and no sample is delivered.
+ * strictly in order. On a FIFO overflow the FIFO is reset and no sample is delivered. If a FIFO burst read fails,
+ * the FIFO is reset as well (a part-read leaves it misaligned), at once or, if the bus is still down, at the start of
+ * the next call, which then delivers nothing and reports the overrun.
  * @param cb       called once per sample, in order (must not be NULL)
  * @param ctx      passed to cb
- * @param overrun  set to 1 if the FIFO had overflowed (it was reset, samples lost), else 0 (may be NULL)
+ * @param overrun  set to 1 if samples were lost: the FIFO had overflowed, or a FIFO burst read failed (the FIFO was
+ *                 or will be reset), else 0 (may be NULL)
  * @param more     set true if the call stopped at the 4-burst bound with >= 16 samples left, or saw the FIFO
  *                 fill up during the call (may be NULL)
  * @return samples delivered (>= 0) or MPU6050_ERR_BUS (bus error, or no successful init: no HAL call is made);

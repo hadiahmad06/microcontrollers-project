@@ -32,6 +32,7 @@ static uint16_t g_calls;
 static uint8_t g_nack_all;
 static uint8_t g_fail_armed;
 static uint16_t g_fail_left;
+static uint16_t g_fail_len;      /* NACKed calls left once g_fail_left is used up; 0xFFFF = for ever */
 static uint8_t g_corrupt_reg;
 static uint8_t g_corrupt_nth;
 static uint8_t g_corrupt_seen;
@@ -54,6 +55,7 @@ void fake_reset(uint8_t present_addr)
     g_nack_all = 0u;
     g_fail_armed = 0u;
     g_fail_left = 0u;
+    g_fail_len = 0xFFFFu;
     g_corrupt_reg = 0xFFu;
     g_corrupt_nth = 0u;
     g_corrupt_seen = 0u;
@@ -179,7 +181,15 @@ void fake_fail_after(uint16_t n)
     } else {
         g_fail_armed = 1u;
         g_fail_left = n;
+        g_fail_len = 0xFFFFu;
     }
+}
+
+void fake_fail_window(uint16_t after, uint16_t len)
+{
+    g_fail_armed = 1u;
+    g_fail_left = after;
+    g_fail_len = len;
 }
 
 void fake_corrupt_readback(uint8_t reg, uint8_t nth)
@@ -200,7 +210,12 @@ static uint8_t admit(uint8_t addr)
     uint8_t ok = 1u;
     if (g_calls != 0xFFFFu) { g_calls++; }
     if (g_fail_armed) {
-        if (g_fail_left > 0u) { g_fail_left--; } else { ok = 0u; }
+        if (g_fail_left > 0u) {
+            g_fail_left--;
+        } else if (g_fail_len != 0u) {
+            ok = 0u;
+            if (g_fail_len != 0xFFFFu) { g_fail_len--; }
+        }
     }
     if (g_nack_all) { ok = 0u; }
     if (g_present == 0u || addr != g_present) { ok = 0u; }

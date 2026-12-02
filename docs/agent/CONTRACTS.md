@@ -72,6 +72,10 @@ Source: `proposals/C1_capture_buffer.md`. Decided: 2026-11-14 by Hadi. Not conte
    `capture_overruns`, re-arm after a quiet period. Overrun while idle: count only. FIFO_OFLOW_EN is enabled in
    **INT_ENABLE**, so the INT pin pulses on an overflow.
    - Decided: 2026-12-02 by Hadi (overrule, sensor swap). Not contested.
+   **Failed FIFO read.** A FIFO burst read that fails may have taken bytes out of the FIFO, leaving it misaligned: the
+   driver resets the FIFO at once (or, if the bus is still down, at the start of the next drain, which delivers no
+   samples) and reports an overrun, handled like an overflow above.
+   - Decided: 2026-12-02 by Hadi (bench: one I2C glitch made every later sample garbage). Not contested.
    - Previously: "OVRN_FIFO seen at drain start, or a missed drain deadline, **while a window is open**: drop the window, increment `capture_overruns`, re-arm after a quiet period. OVRN while idle: count only. I1_OVERRUN is enabled in **CTRL_REG3**." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 7. **Buffers.** One 900 B buffer. States `IDLE → ARMED → CAPTURING (150 samples) → READY (locked) → release
    → ARMED`. In READY the driver keeps draining into the ring and ignores triggers until release plus a
