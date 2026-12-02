@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # [AI-GENERATED: Claude Code]
-"""Runner for the gesture.c suite (ticket 3.7T), written from docs/agent/hadi/briefs/3.7_spec.md only.
+"""Runner for the gesture.c suite (ticket 3.7T, ported to the MPU6050 + software double tap by GLUE-1T), written
+from docs/agent/hadi/briefs/3.7_spec.md and docs/agent/hadi/briefs/MPU_spec.md only.
 
 It defines the scenarios (op lists), generates scen.h for test_gesture.c, builds host / sim16 /
 bring-up binaries, runs them, decodes the UART bytes with tools/c2_proto.py and compares everything
 with the Python references: tools/trigger_ref.py (run + cut_windows: which windows exist and their
-samples), tools/infer_ref.py (+ features_ref: class and confidence, k-NN), tools/c2_proto.py (frames).
+samples), tools/infer_ref.py (+ features_ref: class and confidence, k-NN), tools/c2_proto.py (frames) and
+firmware/test/tap/tap_ref.py (TapRef: which delivered samples complete a double tap).
 
 Environment (set by the Makefile): HOST_CC HOST_CFLAGS AVR_CC AVR_CFLAGS SIM16_RUN SIM16_SRC MOD_SRC
 TOOLS_DIR MLP_TEST_DIR. Prints PASS/FAIL lines and finally "gesture suite PASS" (exit 0) or exits 1.
@@ -24,9 +26,12 @@ import features_ref  # noqa: E402
 import infer_ref  # noqa: E402
 import trigger_ref  # noqa: E402
 
+sys.path.insert(0, os.path.join(HERE, "..", "tap"))
+from tap_ref import TapRef  # noqa: E402
+
 # ----------------------------------------------------------------------------- ops (mirrored in scen.h)
 OPS = ["BEGIN", "SENSOR", "CFG", "INIT", "SEG", "STALL", "POLL", "CLASSIFY", "LEARN", "REJECT",
-       "STREAM", "EVENTS", "CLICK", "AUTO", "TRIG", "BUSERR", "BUSOK"]
+       "STREAM", "EVENTS", "SPIKE", "AUTO", "TRIG", "BUSERR", "BUSOK"]
 K = {n: i for i, n in enumerate(OPS)}
 QUIET = (0, 0, 0, 8)
 GA, GB, GC, GD = (140, -90, 60, 16), (-120, 100, -80, 12), (90, 90, -120, 20), (160, -60, 100, 16)
@@ -52,7 +57,24 @@ def stall(n):
     return op("STALL", n, *QUIET)
 
 
-def head(seed, cap=128, rate=64, polls=2, mode=0, ms0=0, addr=0x18, who=0x33, corrupt=0xFF, init=True):
+SPIKE_AMP = 1400   # counts added on one axis: hp >= TAP_THS (768) for 5 samples, rebound after 5 still < 768
+TAP_SPAN = 135     # a window holds CAPTURING from its trigger sample t to t + 134 (then READY)
+AMBIG = 70         # samples after READY during which "classify happened already" depends on drain batching
+EV_MARGIN = 12     # steps a sample may still sit in the FIFO (50 ms backstop drain + slack) when an op runs
+
+
+def spike(n=1, axis=0, amp=SPIKE_AMP):
+    """n steps whose sample gets +amp on one axis (a tap spike in the sample stream)."""
+    return op("SPIKE", n, axis, amp)
+
+
+def dtap(gap=20, n1=1, n2=1, axis=0):
+    """Two spikes with gap quiet samples between them: the second starts gap samples after the first tap's first
+    below-threshold sample (spec section 5: 17..64 is a double tap). Returns an op list."""
+    return [spike(n1, axis), q(gap), spike(n2, axis)]
+
+
+def head(seed, cap=128, rate=64, polls=2, mode=0, ms0=0, addr=0x68, who=0x68, corrupt=0xFF, init=True):
     """Common scenario prefix: BEGIN, SENSOR, CFG and (optionally) a successful INIT."""
     h = [op("BEGIN", seed), op("SENSOR", addr, who, corrupt), op("CFG", cap, rate, polls, mode, ms0)]
     return h + ([op("INIT", 100, 4)] if init else [])
@@ -63,10 +85,13 @@ def gen_stream(ops, init_results):
     """Mirror of test_gesture.c's sample generator and of what the fake sensor delivers.
 
     Args: ops (op list); init_results (expected gesture_init returns, in order).
-    Returns: (stream, step_of, step_total): stream = samples pushed while the FIFO was active (index =
-    fake sensor seq), step_of[i] = step number (1-based) in which stream[i] was generated.
+    Returns: (stream, step_of, step_total, marks): stream = samples pushed while the FIFO was active (index =
+    fake sensor seq), step_of[i] = step number (1-based) in which stream[i] was generated; marks = dict with
+    op_step (steps completed before each op) and sched ([(step, mg)] of the gesture_set_trigger calls made after a
+    successful init).
     """
     lcg, step, active = 0, 0, False
+    op_step, sched = [], []
     stream, step_of = [], []
     inits = list(init_results)
 
@@ -84,6 +109,7 @@ def gen_stream(ops, init_results):
         return max(-2048, min(2047, v))
 
     for (k, n, a, b, c, p) in ops:
+        op_step.append(step)
         if k == K["BEGIN"]:
             lcg = n & 0xFFFF
         elif k == K["SENSOR"]:
@@ -91,6 +117,17 @@ def gen_stream(ops, init_results):
         elif k == K["INIT"]:
             if (inits.pop(0) if inits else 0) == 0:
                 active = True
+        elif k == K["TRIG"] and active:
+            sched.append((step, n))
+        elif k == K["SPIKE"]:
+            for j in range(n):
+                nx, ny, nz = noise(), noise(), noise()
+                s = [clamp(nx), clamp(ny), clamp(512 + nz)]
+                s[a] = clamp(s[a] + b)
+                step += 1
+                if active:
+                    stream.append(tuple(s))
+                    step_of.append(step)
         elif k in (K["SEG"], K["STALL"]):
             for j in range(n):
                 nx, ny, nz = noise(), noise(), noise()
@@ -99,7 +136,7 @@ def gen_stream(ops, init_results):
                 if active:
                     stream.append(s)
                     step_of.append(step)
-    return stream, step_of, step
+    return stream, step_of, step, dict(op_step=op_step, sched=sched)
 
 
 def delivered(stream, gaps):
@@ -109,6 +146,75 @@ def delivered(stream, gaps):
         lost.update(range(first, first + cnt))
     keep = [i for i in range(len(stream)) if i not in lost]
     return [stream[i] for i in keep], keep
+
+
+def ref_windows_sched(cx):
+    """Like ref_windows but with the gesture_set_trigger() schedule of the scenario (marks["sched"], steps of the
+    TRIG ops; they sit in quiet stretches, so FIFO lag around the boundary does not matter). Same loop as
+    trigger_ref.run (release 135 samples after a trigger) over trigger_ref.Trigger."""
+    sched, deliv, step_of = cx["marks"]["sched"], cx["deliv"], cx["step_of"]
+    tr = trigger_ref.Trigger()
+    tr.set_threshold_mg(trigger_ref.DEFAULT_MG)
+    cur, trigs, trig_at = trigger_ref.DEFAULT_MG, [], -1
+    for i, s in enumerate(deliv):
+        mg = trigger_ref.DEFAULT_MG
+        for e, m in sched:
+            if step_of[i] > e:
+                mg = m
+        if mg != cur:
+            tr.set_threshold_mg(mg)
+            cur = mg
+        if tr.feed(s):
+            trigs.append(i)
+            trig_at = i
+        if trig_at >= 0 and i - trig_at >= 135:
+            tr.release()
+            trig_at = -1
+    return trigger_ref.cut_windows(deliv, trigs)
+
+
+def window_events(cx, wins, ready_end=None):
+    """Expected per-window events bit (spec section 6): bit 0 is latched when a TapRef double tap completes on a
+    delivered sample that leaves the capture CAPTURING or READY after its capture_push, i.e. a sample index i with
+    t <= i <= t + 134 (t = trigger sample), or later while the window waits unclassified (ready_end = {window
+    position: step of its CLASSIFY op}).
+
+    Returns (list of 0/1 per window, list of ambiguous tap indices): a tap in the 70 samples after the window completed
+    (autoclassify timing / drain batching) or within EV_MARGIN steps of a CLASSIFY is not decidable, so the layout of a
+    scenario must avoid them (checked by check_windows).
+    """
+    ev, amb = [], []
+    for n, (t, _) in enumerate(wins):
+        bit = any(t <= i <= t + TAP_SPAN - 1 for i in cx["taps"])
+        for i in cx["taps"]:
+            if i <= t + TAP_SPAN - 1:
+                continue
+            if ready_end and n in ready_end:
+                s = cx["step_of"][i]
+                if s <= ready_end[n] - EV_MARGIN:
+                    bit = True
+                elif s <= ready_end[n]:
+                    amb.append(i)
+            elif i <= t + TAP_SPAN - 1 + AMBIG:
+                amb.append(i)
+        ev.append(int(bit))
+    return ev, amb
+
+
+def mask_events(cx):
+    """Expected return values of the gesture_events() calls (OP_EVENTS ops, in order): 1 when a double tap completed on
+    a delivered sample since the previous call, else 0. Returns (values, ambiguous tap indices: taps within EV_MARGIN
+    steps before a call, which may or may not have been drained yet)."""
+    vals, amb, prev = [], [], 0
+    for oi, o in enumerate(cx["ops"]):
+        if o[0] != K["EVENTS"]:
+            continue
+        e = cx["marks"]["op_step"][oi]
+        hit = [i for i in cx["taps"] if prev < cx["step_of"][i] <= e - EV_MARGIN]
+        amb += [i for i in cx["taps"] if e - EV_MARGIN < cx["step_of"][i] <= e]
+        vals.append(int(bool(hit)))
+        prev = e
+    return vals, amb
 
 
 # ----------------------------------------------------------------------------- output parsing
@@ -223,8 +329,12 @@ def clean_stream(o, rep, samples=False):
     rep.check("%s: gesture.c never wrote more than port_tx_room" % o.name, not o.V, str(o.V))
 
 
-def check_windows(o, rep, exp_wins, exp_cls, ref, overruns=None, events=None, label=None):
-    """Compare WINDOW frames with the expected windows / class / conf (exp_cls = [(id, conf)])."""
+def check_windows(o, rep, exp_wins, exp_cls, ref, overruns=None, events=None, label=None, cx=None, ready_end=None):
+    """Compare WINDOW frames with the expected windows / class / conf (exp_cls = [(id, conf)]). events = explicit
+    expected events bytes; None = derived from the TapRef model (needs cx; ready_end see window_events)."""
+    if events is None and cx is not None:
+        events, amb = window_events(cx, exp_wins, ready_end)
+        rep.check("%s: layout has no tap in an undecidable zone" % o.name, not amb, "tap indices %r" % amb)
     pw = [c2_proto.parse_window(f.payload) for _, f in o.typed(c2_proto.T_WINDOW)]
     lab = "%s: %s" % (o.name, label or "WINDOW frames")
     if not rep.check(lab + " count", len(pw) == len(exp_wins), "got %d expected %d" % (len(pw), len(exp_wins))):
@@ -272,9 +382,10 @@ def scenario(name, ops, init=(0,), kinds=("host",), fresh=False):
 
 def ctx_of(sc, o):
     """Stream/gap context of a scenario output: stream, delivered samples, delivered->step map, gaps."""
-    stream, step_of, _ = gen_stream(sc["ops"], sc["init"])
+    stream, step_of, _, marks = gen_stream(sc["ops"], sc["init"])
     deliv, keep = delivered(stream, o.G)
-    return dict(stream=stream, deliv=deliv, step_of=[step_of[i] for i in keep], gaps=o.G)
+    return dict(stream=stream, deliv=deliv, step_of=[step_of[i] for i in keep], gaps=o.G, marks=marks, ops=sc["ops"],
+                taps=TapRef().run(deliv))
 
 
 # 1: calls before init, then init, no window, set_reject before init survives ---------------------------
@@ -306,16 +417,16 @@ def chk_pre_init(o, rep, ref, cx):
 
 # 2: init return codes ------------------------------------------------------------------------------
 _ops = (head(2, init=False) + [op("INIT", 50, 4), op("POLL"), op("EVENTS"), op("INIT", 100, 8), op("POLL"),
-                                op("SENSOR", 0, 0x33, 0xFF), op("INIT", 100, 4), op("POLL"),
-                                op("SENSOR", 0x18, 0x00, 0xFF), op("INIT", 100, 4), op("POLL"),
-                                op("SENSOR", 0x18, 0x33, 0x20), op("INIT", 100, 4), op("POLL"), q(5),
-                                op("SENSOR", 0x19, 0x33, 0xFF), op("INIT", 100, 4), q(20),
-                                op("SENSOR", 0x18, 0x33, 0xFF), op("INIT", 100, 4), q(20)])
+                                op("SENSOR", 0, 0x68, 0xFF), op("INIT", 100, 4), op("POLL"),
+                                op("SENSOR", 0x68, 0x70, 0xFF), op("INIT", 100, 4), op("POLL"),
+                                op("SENSOR", 0x68, 0x68, 0x1A), op("INIT", 100, 4), op("POLL"), q(5),
+                                op("SENSOR", 0x69, 0x68, 0xFF), op("INIT", 100, 4), q(20),
+                                op("SENSOR", 0x68, 0x68, 0xFF), op("INIT", 100, 4), q(20)])
 
 
 @scenario("init_codes", _ops, init=(-1, -1, -2, -2, -2, 0, 0))
 def chk_init(o, rep, ref, cx):
-    rep.check("init_codes: odr mismatch -1, range mismatch -1, no sensor -2, bad WHO_AM_I -2, bus/config error -2, ok at 0x19, ok at 0x18",
+    rep.check("init_codes: odr mismatch -1, range mismatch -1, no sensor -2, clone WHO_AM_I (0x70) -2, CONFIG read-back mismatch -2, ok at 0x69, ok at 0x68",
               o.init() == [-1, -1, -2, -2, -2, 0, 0], str(o.init()))
     rep.check("init_codes: poll false and events 0 after every failed init",
               all(r == ("poll", 0) or r == ("events", 0) or r[0] == "init" for r in o.R), str(o.R))
@@ -424,7 +535,7 @@ def chk_lock(o, rep, ref, cx):
     rep.check("send_lock: reference sees A, B, C", len(allw) == 3 and len(wins) == 2, str([t for t, _ in allw]))
     exp = [ref.classify(w, {}, 0)[0] for _, w in wins]
     classify_results(o, rep, exp, "only A and C classified (B lost while SENDING)")
-    check_windows(o, rep, wins, exp, ref)
+    check_windows(o, rep, wins, exp, ref, cx=cx)
     boot_line(o, ref, rep)
     clean_stream(o, rep)
 
@@ -442,31 +553,89 @@ def chk_tight(o, rep, ref, cx):
     rep.check("tight_release: no frames", not o.frames, "")
 
 
-# 9: events: latch per window, read-and-clear -----------------------------------------------------------------------
-_ops = (head(9) + [op("REJECT", 0), op("STREAM", 1), op("AUTO", 1), q(80), g(GA), q(10), op("CLICK", 0), q(160), op("EVENTS"), op("EVENTS"),
-                    q(40), op("AUTO", 0), g(GB), q(100), op("CLICK", 0), q(3), op("CLASSIFY"), op("AUTO", 1), q(100),
-                    op("CLICK", 0), q(10), g(GC), q(160), g(GD), q(10), op("CLICK", 1), q(160), op("EVENTS"), op("EVENTS")])
+# 9: events: software double tap, latch per window, read-and-clear ----------------------------------------------------
+# Every spike is also motion, so it can open a window: the expectations come from trigger_ref (with the TRIG schedule)
+# and TapRef over the delivered stream; the asserted design (comments) guards against a reference/layout slip.
+_ops = (head(9) + [op("REJECT", 0), op("STREAM", 1), op("AUTO", 1), q(80), g(GA), q(10)] + dtap()
+        + [q(160), op("EVENTS"), op("EVENTS"), q(40), op("AUTO", 0), g(GB), q(100)] + dtap()
+        + [q(20), op("CLASSIFY"), op("AUTO", 1), q(100), op("TRIG", 0), q(14)] + dtap()
+        + [q(14), op("TRIG", 250), q(14), g(GC), q(160), g(GD), q(10), spike(), q(160), op("EVENTS"), op("EVENTS")])
 
 
 @scenario("events", _ops, kinds=("host", "sim"))
 def chk_events(o, rep, ref, cx):
     o.decode()
-    wins = ref_windows(cx["deliv"])
-    rep.check("events: reference sees four windows", len(wins) == 4, str(len(wins)))
+    wins = ref_windows_sched(cx)
+    rep.check("events: reference sees four windows (A, B, C, D; the double tap with the trigger off opens none)",
+              len(wins) == 4, str([t for t, _ in wins]))
     exp = [ref.classify(w, {}, 0)[0] for _, w in wins]
-    check_windows(o, rep, wins, exp, ref, events=[1, 1, 0, 0], label="WINDOW events latch (tap while CAPTURING / READY; none; single click)")
-    rep.check("events: gesture_events() is read-and-clear (1,0 then 1,0)", [r[0] for r in o.of("events")] == [1, 0, 1, 0], str(o.of("events")))
+    # window B (second) is READY and unclassified when its double tap completes: it ends at the CLASSIFY op
+    cls_step = cx["marks"]["op_step"][[i for i, x in enumerate(cx["ops"]) if x[0] == K["CLASSIFY"]][0]]
+    want, _ = window_events(cx, wins, {1: cls_step})
+    rep.check("events: model gives double tap while CAPTURING (A), while READY (B), none (C: tap before the window, D: single tap)",
+              want == [1, 1, 0, 0], str(want))
+    check_windows(o, rep, wins, exp, ref, cx=cx, ready_end={1: cls_step},
+                  label="WINDOW events latch (double tap while CAPTURING / READY; none; single tap)")
+    mv, amb = mask_events(cx)
+    rep.check("events: layout has no tap right before a gesture_events() call", not amb, str(amb))
+    rep.check("events: model mask is 1,0 after A's tap and 1,0 at the end (B's tap + the tap with the trigger off)", mv == [1, 0, 1, 0], str(mv))
+    rep.check("events: gesture_events() is read-and-clear and follows TapRef over the delivered samples",
+              [r[0] for r in o.of("events")] == mv, "got %r expected %r" % (o.of("events"), mv))
+    clean_stream(o, rep)
+
+
+# 9b: the tap-completing sample is the one that opens the window (capture_state read AFTER capture_push) ----------------
+_ops = (head(21) + [op("REJECT", 0), op("STREAM", 1), op("AUTO", 1), q(80), op("TRIG", 0), q(20), spike(), q(12), op("TRIG", 250), q(8),
+                    spike(), q(170), op("EVENTS"), op("EVENTS")])
+
+
+@scenario("tap_opens_window", _ops)
+def chk_tap_opens(o, rep, ref, cx):
+    o.decode()
+    wins = ref_windows_sched(cx)
+    rep.check("tap_opens_window: reference sees one window (the second spike's; the first one ran with the trigger off)",
+              len(wins) == 1, str([t for t, _ in wins]))
+    rep.check("tap_opens_window: TapRef completes the double tap on the very sample that is the trigger sample",
+              len(wins) == 1 and cx["taps"] == [wins[0][0]], "taps %r windows %r" % (cx["taps"], [t for t, _ in wins]))
+    exp = [ref.classify(w, {}, 0)[0] for _, w in wins]
+    check_windows(o, rep, wins, exp, ref, cx=cx, events=[1], label="window opened by the tap sample carries the tap")
+    mv, amb = mask_events(cx)
+    rep.check("tap_opens_window: gesture_events() 1 then 0", mv == [1, 0] and not amb and [r[0] for r in o.of("events")] == mv,
+              "model %r got %r" % (mv, o.of("events")))
+    clean_stream(o, rep)
+
+
+# 9c: spacing of the two taps through the whole stack (trigger off, so no window): 16 no, 17 yes, 64 yes, 65 no ---------
+_ops = head(22) + [op("REJECT", 0), op("STREAM", 0), q(60), op("TRIG", 0), q(20)]
+for _gap in (16, 17, 64, 65):
+    _ops += dtap(_gap) + [q(90), op("EVENTS")]
+_ops += dtap(20, n1=4, n2=4) + [q(90), op("EVENTS")] + dtap(20, n1=5) + [q(90), op("EVENTS")] + dtap(20, n2=5, axis=2) + [q(90), op("EVENTS")]
+
+
+@scenario("tap_spacing", _ops)
+def chk_tap_spacing(o, rep, ref, cx):
+    mv, amb = mask_events(cx)
+    rep.check("tap_spacing: model: gaps 16 / 17 / 64 / 65 -> 0 1 1 0, taps 4+4 long -> 1, first tap 5 long -> 0, second tap 5 long -> 0",
+              mv == [0, 1, 1, 0, 1, 0, 0], str(mv))
+    rep.check("tap_spacing: layout has no tap right before a gesture_events() call", not amb, str(amb))
+    rep.check("tap_spacing: gesture_events() follows TapRef over the delivered samples",
+              [r[0] for r in o.of("events")] == mv, "got %r expected %r" % (o.of("events"), mv))
+    rep.check("tap_spacing: no window (trigger off), nothing classified", not o.of("classify"), str(o.of("classify")))
     clean_stream(o, rep)
 
 
 # 10: overrun: windows straddling a gap are dropped; overrun count in WINDOW ------------------------------------------
-_ops = (head(10) + [op("REJECT", 0), op("STREAM", 1), op("AUTO", 1), q(50), stall(40), q(60), g(GA), q(77), stall(45), q(250), g(GB), q(160)])
+# The MPU6050 FIFO holds 1024 B = 170 whole samples, and an overflow makes the driver reset the FIFO: every sample still
+# in it is lost, so a stall must exceed 170 samples and loses the whole stall.
+_ops = (head(10) + [op("REJECT", 0), op("STREAM", 1), op("AUTO", 1), q(50), stall(190), q(60), g(GA), q(77), stall(190), q(250), g(GB), q(160)])
 
 
 @scenario("overrun", _ops)
 def chk_overrun(o, rep, ref, cx):
     o.decode()
     rep.check("overrun: the fake FIFO lost samples twice (stall 1 and stall 2)", len(o.G) == 2, str(o.G))
+    rep.check("overrun: each overflow loses the whole FIFO (every sample of the stall, 190 + at most a few undrained)",
+              all(190 <= c <= 196 for _, c in o.G), str(o.G))
     gap2 = cx["gaps"][-1][0] if cx["gaps"] else 0       # delivered index of the first sample after gap 2
     gap2 -= cx["gaps"][0][1] if len(cx["gaps"]) > 1 else 0
     allw = ref_windows(cx["deliv"])
@@ -474,7 +643,7 @@ def chk_overrun(o, rep, ref, cx):
     rep.check("overrun: reference sees A (before gap 2) and B (after it)", len(allw) >= 2 and len(wins) == 1, str([t for t, _ in allw]))
     exp = [ref.classify(w, {}, 0)[0] for _, w in wins]
     classify_results(o, rep, exp, "window A (open when the overrun hit) is dropped, never classified")
-    check_windows(o, rep, wins, exp, ref, overruns=[2], label="only window B, overruns == 2")
+    check_windows(o, rep, wins, exp, ref, overruns=[2], label="only window B, overruns == 2", cx=cx)
     clean_stream(o, rep)
 
 
@@ -542,7 +711,7 @@ def _sof(name, seed, ops, nwin, rate=3):
         exp = [ref.classify(w, {}, 0)[0] for _, w in allw]
         rep.check("%s: reference sees two windows" % name, len(allw) == 2, str(len(allw)))
         classify_results(o, rep, exp, "every gesture classified, also the one after stream off (buffer was released)")
-        check_windows(o, rep, allw[:nwin], exp[:nwin], ref, label="frame completed after stream off")
+        check_windows(o, rep, allw[:nwin], exp[:nwin], ref, label="frame completed after stream off", cx=cx)
         hs = hello_check(o, rep, ref, n=2)     # at stream on (step ~8) and due at ~203, both before stream off (~240 / ~280)
         rep.check("%s: no HELLO after stream off (next one would be due at ~403)" % name, len(hs) == 2 and hs[-1] < 300, str(hs))
         clean_stream(o, rep)
@@ -579,7 +748,7 @@ def chk_bus(o, rep, ref, cx):
     rep.check("bus_error: reference sees A and B", len(allw) == 2 and len(wins) == 1, str([t for t, _ in allw]))
     exp = [ref.classify(w, {}, 0)[0] for _, w in wins]
     classify_results(o, rep, exp, "open window dropped when a drain fails with n < 0 after delivering samples")
-    check_windows(o, rep, wins, exp, ref, overruns=[1], label="only window B, overruns == 1")
+    check_windows(o, rep, wins, exp, ref, overruns=[1], label="only window B, overruns == 1", cx=cx)
     clean_stream(o, rep)
 
 
@@ -593,7 +762,7 @@ def bring(name, ops):
 
 
 bring("bu_basic", head(15) + [op("STREAM", 1), op("AUTO", 1), q(80), g(GA), q(100), q(7)])
-bring("bu_overrun", head(16) + [op("STREAM", 1), q(60), stall(45), q(100), q(7)])
+bring("bu_overrun", head(16) + [op("STREAM", 1), q(60), stall(190), q(100), q(7)])
 
 
 def chk_bring(sc, o, rep, ref):
@@ -615,7 +784,8 @@ def chk_bring(sc, o, rep, ref):
         it = iter(cx["deliv"])
         rep.check("%s: sent rows are an in-order subsequence of the delivered samples, rows after the gap present" % nm,
                   all(any(r == s for s in it) for r in rows) and len(rows) >= 100, "rows %d" % len(rows))
-        rep.check("%s: text line OVR 2 queued (ruling 3.7T-2: FIFO overrun + drain that lost rows)" % nm, "OVR 2" in o.dec.text_lines, str(o.dec.text_lines))
+        rep.check("%s: text line OVR 1 queued (ruling 3.7T-2: one FIFO overrun; the overflow drain delivers no rows, so no drain loses rows)" % nm,
+                  "OVR 1" in o.dec.text_lines, str(o.dec.text_lines))
     rep.check("%s: no CRC/header errors, no TX overflow" % nm, o.dec.crc_errors == 0 and o.dec.bad_header == 0 and not o.V, str(o.V))
 
 
