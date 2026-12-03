@@ -141,3 +141,18 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "Yes, add the fix" (answered to: "if a FIFO read fails partway, reset the FIFO, like the overflow path already does. Should I make that change?")
 - Context: on the bench the level display went haywire after a glitch; a part-read left the FIFO misaligned and every later sample was garbage.
 - Supersedes: none (extends CONTRACTS.md C1.6)
+
+## 2026-12-02: LED matrix powered from 3.3 V
+- Statement: "i just attached it to 3.3V instead"
+- Context: with 5 V power and 3.3 V data the matrix froze and showed noise; this replaces the level shifter in CONTRACTS.md C6. Conflict raised; Hadi chose "Overrule".
+- Supersedes: CONTRACTS.md C6 Hardware (74AHCT125 level shifter, 5 V supply)
+
+## 2026-12-02: Test mode 5 uses the gyroscope
+- Statement: "can you start using the gyroscope data as well? ... you can put it in a different test mode 5 and make it visually intuitive. the led doesnt have to output raw data, it can be derived data ... (like subtracting gravity by using the gyroscope)"
+- Context: the design of the derived display was left to the agent ("idk exactly how that would work").
+- Supersedes: none (C0 keeps the gyro in standby for modes 0-4)
+
+## 2026-12-02: Test mode 5 streams all six axes over Bluetooth
+- Statement: "also the test mdoe 5 should also use bluetooth with all 6 axises."
+- Context: mode 5 UART1 / HC-06 output.
+- Supersedes: none

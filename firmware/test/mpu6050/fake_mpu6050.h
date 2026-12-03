@@ -7,8 +7,9 @@
  * Modelled: answering address (0x68 / 0x69 / none) and configurable WHO_AM_I; reset values
  * (PWR_MGMT_1 = 0x40, WHO_AM_I = 0x68, rest 0); read-only registers (INT_STATUS, FIFO_COUNT H/L,
  * WHO_AM_I) ignore writes; burst reads auto-increment except at FIFO_R_W (0x74) where each byte
- * pops the FIFO; a byte-level 1024-byte FIFO; a sensor sample is 6 bytes (XH XL YH YL ZH ZL) and is
- * only stored while awake (PWR_MGMT_1 bit 6 = 0), USER_CTRL bit 6 = 1 and FIFO_EN bit 3 = 1;
+ * pops the FIFO; a byte-level 1024-byte FIFO; a sensor sample is 6 bytes (XH XL YH YL ZH ZL), or 12 with the gyro words
+ * appended when FIFO_EN bits 6:4 are set, and is only stored while awake (PWR_MGMT_1 bit 6 = 0),
+ * USER_CTRL bit 6 = 1 and FIFO_EN bit 3 or bits 6:4 set;
  * overflow drops the OLDEST bytes and sets INT_STATUS bit 4; INT_STATUS clears when read;
  * an empty FIFO read returns the last byte read; USER_CTRL bit 2 resets the FIFO only while bit 6
  * of the written value is 0 and never reads back as 1; fault injection; a HAL call log.
@@ -59,6 +60,28 @@ void fake_set_who(uint8_t who);
  */
 uint16_t fake_sample_word(uint16_t seq, uint8_t axis);
 
+// [AI-GENERATED: Claude Code]  (MPU-3T)
+/**
+ * Deterministic raw 16-bit gyro word of sample number seq on sensor axis 0..2. Hits 0x8000 (-32768)
+ * on every axis once in 9 samples and 0x7FFF once in 13, the rest is mixed pseudo-random.
+ *
+ * @param seq Sample sequence number.
+ * @param axis Sensor axis, 0 = X, 1 = Y, 2 = Z.
+ * @return The 16-bit word (high byte is sent first).
+ */
+uint16_t fake_gyro_word(uint16_t seq, uint8_t axis);
+
+/**
+ * The FIFO record of sample number seq for the CURRENT FIFO_EN register: accel XH..ZL when bit 3 is
+ * set, then GXH GXL (bit 6), GYH GYL (bit 5), GZH GZL (bit 4); TEMP and slaves are not modelled.
+ *
+ * @param seq Sample sequence number.
+ * @param out Up to 12 bytes of output.
+ * @return Record length in bytes (6 accel only, 12 with all gyros, 0 if nothing is enabled).
+ */
+uint8_t fake_record_bytes(uint16_t seq, uint8_t out[12]);
+// [END AI-GENERATED]
+
 /**
  * The six FIFO bytes of sample number seq: XH XL YH YL ZH ZL.
  *
@@ -78,6 +101,8 @@ void fake_sample_bytes(uint16_t seq, uint8_t out[6]);
  * @return Number of samples accepted.
  */
 uint16_t fake_push_samples(uint16_t count);
+/* MPU-3T: a sample stored while FIFO_EN has XG/YG/ZG (bits 6:4) set is a longer record: accel words
+ * first (if bit 3), then the enabled gyro words, in register order (0x78 = 12 bytes). */
 
 /**
  * Append raw bytes to the FIFO (a partial sample, a misaligned tail). Same gating and overflow
@@ -138,7 +163,7 @@ uint16_t fake_fifo_bytes(void);
 uint16_t fake_dropped(void);
 
 /**
- * True when the FIFO is accepting samples (awake, USER_CTRL bit 6, FIFO_EN bit 3).
+ * True when the FIFO is accepting samples (awake, USER_CTRL bit 6, FIFO_EN bit 3 or bits 6:4).
  *
  * @return 1 if active, else 0.
  */

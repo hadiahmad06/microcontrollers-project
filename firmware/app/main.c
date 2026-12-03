@@ -17,6 +17,17 @@
  *      Double tap = re-zero (brief white flash). Marble style: rolls downhill, lags behind a push
  *      (LED_SWAP_XY / LED_FLIP_X / LED_FLIP_Y, see the ORIENTATION note below).
  *
+ *   5: DEBUG 6-axis IMU (accelerometer + gyroscope, docs/agent/hadi/briefs/MODE5_spec.md). Hold still ~0.85 s
+ *      at start-up and after a double tap (dim white centre = measuring the gyro bias). Then:
+ *        green dot = "which way is down", tracked by the gyro and slowly corrected by the accelerometer, so it
+ *                    follows a tilt but not a shake (marble style, same LED_SWAP_XY / LED_FLIP_X / LED_FLIP_Y as 3);
+ *        red dot   = acceleration with gravity subtracted: appears only while you push the board, and points the
+ *                    way you push;
+ *        cyan pixel on the border = heading: turn the board flat on the table and it keeps pointing at the same
+ *                    spot in the room (MODE5_HEADING_REVERSE = 1 if it turns with the board instead).
+ *      UART1: header "MODE5 ax,ay,az(512/g),gx,gy,gz(32.8/dps)", then "ax,ay,az,gx,gy,gz" per sample (100 Hz, raw
+ *      gyro before bias removal) and "TAP" on a double tap (double tap = re-calibrate, heading back to the top).
+ *
  *   4: RECORD: gesture library with raw streaming on (same as main_record.c) for tools/recorder.py over
  *      UART1 / HC-06 Bluetooth; the matrix also shows the on-device class icon (synthetic model: meaningless)
  *
@@ -25,7 +36,7 @@
  * UART_TEST_9600 = 1 (diagnostic): run UART1 at 9600 instead of 115200 after boot. If text then appears, the HC-06
  * is still at its factory 9600 baud and needs the HC06_SET_115200 step above.
  *
- * Debug pin RB4 (pin 11): toggles on every frame in mode 1; in modes 2 and 3 it is high during each I2C drain
+ * Debug pin RB4 (pin 11): toggles on every frame in mode 1; in modes 2, 3 and 5 it is high during each I2C drain
  * (mode 3 also toggles it per frame, so use mode 2 for clean drain timing); see board_error_blink codes in board.h
  * (2 blinks = MPU6050 not found).
  */
@@ -39,14 +50,17 @@
 #include "display.h"
 
 #ifndef APP_MODE
-#define APP_MODE 3
+#define APP_MODE 5
 #endif
 
-#if (APP_MODE == 2) || (APP_MODE == 3)
+#if (APP_MODE == 2) || (APP_MODE == 3) || (APP_MODE == 5)
 #include "board_axes.h"
 #include "gesture_port.h"
 #include "mpu6050.h"
 #include "tap.h"
+#endif
+#if APP_MODE == 5
+#include "imu_fusion.h"
 #endif
 #if (APP_MODE == 0) || (APP_MODE == 4)
 #include "gesture.h"
@@ -81,7 +95,7 @@ static bool show_frame(void)
     return false;
 }
 
-#if (APP_MODE == 1) || (APP_MODE == 3)
+#if (APP_MODE == 1) || (APP_MODE == 3) || (APP_MODE == 5)
 /**
  * Fill every pixel with one colour.
  * @param r red 0..255 (full scale; display_render scales it by DISPLAY_CAP / 255)
@@ -100,17 +114,44 @@ static void fill(uint8_t r, uint8_t g, uint8_t b)
 }
 #endif
 
-#if (APP_MODE == 2) || (APP_MODE == 3)
+#if (APP_MODE == 2) || (APP_MODE == 3) || (APP_MODE == 5)
 /** Sensor-to-wand axis table (identity until BENCH C-8). */
 static const board_axes_t s_axes = BOARD_AXES;
 /** Software double-tap detector (the MPU6050 has no click engine). */
 static tap_t s_tap;
 /** Set by on_sample when tap_feed reports a double tap; read and cleared by sensor_service. */
 static bool s_tapped;
+#if APP_MODE != 5
 /** Latest sample seen by the drain callback, wand frame, 2 mg/LSB at +-4 g. */
 static int16_t s_last[3];
+#endif
 /** board_millis() of the latest sample (sensor watchdog in sensor_service). */
 static uint16_t s_sample_ms;
+
+/*
+ * ORIENTATION MATTERS. Bench-verified 2026-11-18 (Hadi) with LED_FLIP_X = 0, LED_FLIP_Y = 1: both axes are
+ * "marble on a tray" style. Tilt the board and the blob rolls DOWNHILL; push the board and the blob LAGS
+ * behind (moves opposite to the push, then settles back to centre). Freefall shows a big blue blob (Z reads 0 g).
+ * These two flags were verified with the LIS3DH breakout and the 8x8 matrix mounted the way they were on that
+ * breadboard. The MPU6050 (SEN0142) has its own axis directions: REDO the tilt test after the swap, and whenever
+ * either board is rotated or remounted (slow tilt: blob must roll downhill on each axis; flip the axis that goes
+ * uphill). The flags fix the display only; the gesture pipeline uses the sensor axes through BOARD_AXES
+ * (board_axes.h, BENCH C-8), which this test does not set.
+ * After the MPU6050 swap Hadi re-tuned the defaults on the bench to LED_SWAP_XY = 1, LED_FLIP_X = 1, LED_FLIP_Y = 1.
+ * Mode 5 uses the same three flags for its green and red dots.
+ * LED_SWAP_XY = 1 swaps the axes first: sensor Y tilt moves the blob along the columns and sensor X along the
+ * rows (use it when the sensor is mounted at 90 degrees to the matrix). LED_FLIP_X / LED_FLIP_Y then act on the
+ * screen directions (X = columns, left/right; Y = rows, up/down), so set the swap first, then fix the flips.
+ */
+#ifndef LED_SWAP_XY
+#define LED_SWAP_XY 1
+#endif
+#ifndef LED_FLIP_X
+#define LED_FLIP_X 1
+#endif
+#ifndef LED_FLIP_Y
+#define LED_FLIP_Y 1
+#endif
 
 #if APP_MODE == 3
 /** Samples averaged for the resting (gravity) baseline: 32 at 100 Hz = 0.32 s. */
@@ -121,28 +162,6 @@ static uint16_t s_sample_ms;
 #define LEVEL_CAL_END (LEVEL_CAL_SKIP + LEVEL_CAL_N)
 /** Counts per pixel of travel: 2 mg/LSB, so 125 counts = 0.25 g per pixel (+-1 g reaches the edges). */
 #define LEVEL_COUNTS_PER_PX 125
-/*
- * ORIENTATION MATTERS. Bench-verified 2026-11-18 (Hadi) with LED_FLIP_X = 0, LED_FLIP_Y = 1: both axes are
- * "marble on a tray" style. Tilt the board and the blob rolls DOWNHILL; push the board and the blob LAGS
- * behind (moves opposite to the push, then settles back to centre). Freefall shows a big blue blob (Z reads 0 g).
- * These two flags were verified with the LIS3DH breakout and the 8x8 matrix mounted the way they were on that
- * breadboard. The MPU6050 (SEN0142) has its own axis directions: REDO the tilt test after the swap, and whenever
- * either board is rotated or remounted (slow tilt: blob must roll downhill on each axis; flip the axis that goes
- * uphill). The flags fix the display only; the gesture pipeline uses the sensor axes through BOARD_AXES
- * (board_axes.h, BENCH C-8), which this test does not set.
- * LED_SWAP_XY = 1 swaps the axes first: sensor Y tilt moves the blob along the columns and sensor X along the
- * rows (use it when the sensor is mounted at 90 degrees to the matrix). LED_FLIP_X / LED_FLIP_Y then act on the
- * screen directions (X = columns, left/right; Y = rows, up/down), so set the swap first, then fix the flips.
- */
-#ifndef LED_SWAP_XY
-#define LED_SWAP_XY 0
-#endif
-#ifndef LED_FLIP_X
-#define LED_FLIP_X 0
-#endif
-#ifndef LED_FLIP_Y
-#define LED_FLIP_Y 1
-#endif
 
 /** Running sums for the baseline. */
 static int32_t s_cal_sum[3];
@@ -283,7 +302,186 @@ static void level_draw(bool flash)
 }
 #endif
 
-#if (APP_MODE == 2) || (APP_MODE == 3)
+#if APP_MODE == 5
+/** 1 = the heading pixel walks the border the other way (bench-tune: it should stay pointed at the room). */
+#ifndef MODE5_HEADING_REVERSE
+#define MODE5_HEADING_REVERSE 0
+#endif
+/** Red dot shown only when max(|lin x|, |lin y|) reaches this (40 counts ~ 0.08 g). */
+#define MODE5_LIN_MIN 40
+
+/** Complementary filter state (imu_fusion.c). */
+static imu_t s_imu;
+/** Latest filter output; valid once s_imu_ready. */
+static imu_out_t s_io;
+/** false while the filter calibrates the gyro bias (after start-up and after each double tap). */
+static bool s_imu_ready;
+
+/** Restart the filter: re-measure the gyro bias (hold still ~0.85 s), heading back to 0. */
+static void imu_restart(void)
+{
+    imu_init(&s_imu);
+    s_imu_ready = false;
+}
+
+/**
+ * Add a colour to one pixel, saturating each channel at 255 (display_render then scales by DISPLAY_CAP / 255).
+ * @param row 0..7
+ * @param col 0..7
+ * @param r   red to add, 0..255
+ * @param g   green to add
+ * @param b   blue to add
+ */
+static void px_add(uint8_t row, uint8_t col, uint16_t r, uint16_t g, uint16_t b)
+{
+    uint8_t cur[3] = {0U, 0U, 0U};
+    display_get(row, col, cur);
+    r = (uint16_t)(r + cur[0]);
+    g = (uint16_t)(g + cur[1]);
+    b = (uint16_t)(b + cur[2]);
+    display_set(row, col, (uint8_t)((r > 255U) ? 255U : r), (uint8_t)((g > 255U) ? 255U : g),
+                (uint8_t)((b > 255U) ? 255U : b));
+}
+
+/**
+ * Clamp a 1/16-pixel coordinate to the inner 6x6 (pixel centres 1..6 = 16..96), so the 2x2 spot stays on the matrix.
+ * @param v coordinate in 1/16 px
+ * @return v limited to 16..96
+ */
+static int32_t inner_clamp(int32_t v)
+{
+    if (v < 16) {
+        return 16;
+    }
+    if (v > 96) {
+        return 96;
+    }
+    return v;
+}
+
+/**
+ * Draw one anti-aliased dot: the point (vx, vy) in sensor counts goes to centre 3.5 px + v / per_2p5 x 2.5 px,
+ * through the mode 3 screen mapping (LED_SWAP_XY, then LED_FLIP_X / LED_FLIP_Y), clamped to the inner 6x6, and is
+ * spread over the 2x2 pixels around it by distance (weights sum to 256).
+ * @param vx      wand X value (counts)
+ * @param vy      wand Y value (counts)
+ * @param per_2p5 counts that move the dot 2.5 px (40/16 px)
+ * @param r       colour red 0..255
+ * @param g       colour green
+ * @param b       colour blue
+ */
+static void dot_draw(int16_t vx, int16_t vy, int32_t per_2p5, uint16_t r, uint16_t g, uint16_t b)
+{
+    int32_t cx;
+    int32_t cy;
+    uint8_t x0;
+    uint8_t y0;
+    uint16_t fx;
+    uint16_t fy;
+    uint8_t i;
+
+#if LED_SWAP_XY
+    cx = 56 + ((int32_t)vy * 40) / per_2p5;   /* swapped: Y -> column */
+    cy = 56 + ((int32_t)vx * 40) / per_2p5;   /* swapped: X -> row */
+#else
+    cx = 56 + ((int32_t)vx * 40) / per_2p5;   /* X -> column, left to right */
+    cy = 56 + ((int32_t)vy * 40) / per_2p5;   /* Y -> row, top to bottom */
+#endif
+#if LED_FLIP_X
+    cx = 112 - cx;
+#endif
+#if LED_FLIP_Y
+    cy = 112 - cy;
+#endif
+    cx = inner_clamp(cx);
+    cy = inner_clamp(cy);
+    x0 = (uint8_t)(cx / 16);                  /* 1..6 */
+    y0 = (uint8_t)(cy / 16);
+    fx = (uint16_t)(cx % 16);                 /* 0..15: share of the right-hand column */
+    fy = (uint16_t)(cy % 16);                 /* 0..15: share of the lower row */
+    for (i = 0U; i < 4U; i++) {
+        uint8_t dc = (uint8_t)(i & 1U);
+        uint8_t dr = (uint8_t)(i >> 1);
+        uint16_t w = (uint16_t)((dc ? fx : (uint16_t)(16U - fx)) * (dr ? fy : (uint16_t)(16U - fy)));  /* 0..256 */
+        if (w != 0U) {
+            px_add((uint8_t)(y0 + dr), (uint8_t)(x0 + dc), (uint16_t)((r * w) / 256U), (uint16_t)((g * w) / 256U),
+                   (uint16_t)((b * w) / 256U));
+        }
+    }
+}
+
+/**
+ * Border pixel for a border index 0..27, clockwise from the top-left corner.
+ * @param idx 0..27
+ * @param row receives the row
+ * @param col receives the column
+ */
+static void border_px(uint8_t idx, uint8_t *row, uint8_t *col)
+{
+    if (idx < 7U) {                    /* top row, left to right */
+        *row = 0U;
+        *col = idx;
+    } else if (idx < 14U) {            /* right column, top to bottom */
+        *row = (uint8_t)(idx - 7U);
+        *col = 7U;
+    } else if (idx < 21U) {            /* bottom row, right to left */
+        *row = 7U;
+        *col = (uint8_t)(7U - (idx - 14U));
+    } else {                           /* left column, bottom to top */
+        *row = (uint8_t)(7U - (idx - 21U));
+        *col = 0U;
+    }
+}
+
+/**
+ * Draw the mode 5 view (MODE5_spec.md section 3): calibrating centre, or green gravity dot, red push dot and cyan
+ * heading pixel.
+ * @param flash true = dim white background (re-calibration confirmation)
+ */
+static void mode5_draw(bool flash)
+{
+    uint8_t h;
+    uint8_t row;
+    uint8_t col;
+    int16_t lx;
+    int16_t ly;
+
+    display_clear();
+    if (flash) {
+        fill(32U, 32U, 32U);
+    }
+    if (!s_imu_ready) {
+        px_add(3U, 3U, 64U, 64U, 64U);   /* calibrating: dim white centre, hold still */
+        px_add(3U, 4U, 64U, 64U, 64U);
+        px_add(4U, 3U, 64U, 64U, 64U);
+        px_add(4U, 4U, 64U, 64U, 64U);
+        return;
+    }
+
+    /* Green: gravity, 512 counts (1 g) = 2.5 px, same direction as mode 3's blob (rolls downhill). */
+    dot_draw(s_io.grav[0], s_io.grav[1], 512, 0U, 255U, 0U);
+
+    /* Red: acceleration with gravity removed. Negated so it points the way the board is pushed (mode 3's mapping
+     * makes a push lag behind); 256 counts (0.5 g) = 2.5 px. */
+    lx = s_io.lin[0];
+    ly = s_io.lin[1];
+    if ((lx >= MODE5_LIN_MIN) || (lx <= -MODE5_LIN_MIN) || (ly >= MODE5_LIN_MIN) || (ly <= -MODE5_LIN_MIN)) {
+        dot_draw((int16_t)-lx, (int16_t)-ly, 256, 255U, 0U, 0U);   /* |lin| <= 4095: negation fits */
+    }
+
+    /* Cyan: heading on the 28-pixel border, starting at the top row, column 4. */
+    h = (uint8_t)(((uint32_t)s_io.heading * 28U) >> 16);          /* 0..27 */
+#if MODE5_HEADING_REVERSE
+    h = (uint8_t)((4U + 28U - h) % 28U);
+#else
+    h = (uint8_t)((4U + h) % 28U);
+#endif
+    border_px(h, &row, &col);
+    px_add(row, col, 0U, 255U, 255U);
+}
+#endif /* APP_MODE == 5 */
+
+#if (APP_MODE == 2) || (APP_MODE == 3) || (APP_MODE == 5)
 /**
  * Write a signed decimal number into buf (no printf on the target, C7).
  * @param v   value to format
@@ -314,6 +512,7 @@ static uint8_t fmt_i16(int16_t v, uint8_t *buf)
 }
 #endif
 
+#if APP_MODE != 5
 /**
  * mpu6050_drain callback: keeps the latest sample, feeds the tap detector; in modes 2 and 3 also prints it as
  * "x,y,z\r\n" if the TX ring has room.
@@ -350,10 +549,59 @@ static void on_sample(const int16_t s[3], void *ctx)
     }
 #endif
 }
+#endif /* APP_MODE != 5 */
+
+#if APP_MODE == 5
+/**
+ * mpu6050_drain_imu callback (mode 5): feeds the tap detector (accel) and the filter, and prints the raw sample as
+ * "ax,ay,az,gx,gy,gz\r\n" (wand frame, gyro before bias removal) if the TX ring has room.
+ * @param a   accel, wand frame, 512 counts/g
+ * @param g   gyro, wand frame, 32.8 counts per deg/s
+ * @param ctx unused
+ */
+static void on_imu(const int16_t a[3], const int16_t g[3], void *ctx)
+{
+    uint8_t line[44];                  /* 6 x "-32768" + 5 commas + CR LF = 43 */
+    uint8_t n = 0U;
+    uint8_t k;
+
+    (void)ctx;
+    s_sample_ms = board_millis();
+    if (tap_feed(&s_tap, a)) {
+        s_tapped = true;
+    }
+    if (imu_feed(&s_imu, a, g, &s_io)) {
+        s_imu_ready = true;
+    }
+    for (k = 0U; k < 6U; k++) {
+        n = (uint8_t)(n + fmt_i16((k < 3U) ? a[k] : g[k - 3U], &line[n]));
+        line[n++] = (k < 5U) ? (uint8_t)',' : (uint8_t)'\r';
+    }
+    line[n++] = (uint8_t)'\n';
+    if (port_tx_room() >= n) {
+        port_tx_write(line, n);
+    }
+}
+
+/** Mode 5 drains every 10 ms: the 128-byte TX ring holds 2 worst-case six-axis lines. */
+#define SENSOR_PERIOD_MS 10U
+/** Mode 5 starts the sensor with the gyroscopes on. */
+#define SENSOR_INIT(axes) mpu6050_init_imu(axes)
+/** Mode 5 reads 12-byte accel + gyro records. */
+#define SENSOR_DRAIN(more) mpu6050_drain_imu(on_imu, NULL, NULL, (more))
+#else
+/** Modes 2 and 3 drain every 50 ms. */
+#define SENSOR_PERIOD_MS 50U
+/** Accelerometer only, gyroscopes in standby (C0). */
+#define SENSOR_INIT(axes) mpu6050_init(axes)
+/** 6-byte accel records. */
+#define SENSOR_DRAIN(more) mpu6050_drain(on_sample, NULL, NULL, (more))
+#endif
 
 /**
- * Drain the sensor every 50 ms (or at once when INT0 = MPU6050 FIFO overflow fired); the double tap comes from
- * the tap detector in on_sample. Watchdog: if no sample arrived for 300 ms (at 100 Hz there should be 30), the
+ * Drain the sensor every SENSOR_PERIOD_MS (50 ms; 10 ms in mode 5), or at once when INT0 (MPU6050 FIFO overflow)
+ * fired; the double tap comes from the tap detector in the drain callback (on_sample, or on_imu in mode 5).
+ * Watchdog: if no sample arrived for 300 ms (at 100 Hz there should be 30), the
  * MPU6050 has probably reset (supply dip: it powers up asleep, PWR_MGMT_1 = 0x40, with the FIFO off), so re-run
  * mpu6050_init and print "REINIT" (or "REINIT FAIL") on UART1.
  * @return true if a double tap was seen on this call
@@ -365,13 +613,13 @@ static bool sensor_service(void)
     bool tap = false;
     uint16_t now = board_millis();
 
-    if (!port_take_fifo_flag() && (uint16_t)(now - last_ms) < 50U) {
+    if (!port_take_fifo_flag() && (uint16_t)(now - last_ms) < SENSOR_PERIOD_MS) {
         return false;
     }
     last_ms = now;
     board_debug_pin(true);             /* RB4 high: I2C drain in progress (logic analyser marker) */
     while (more) {
-        if (mpu6050_drain(on_sample, NULL, NULL, &more) < 0) {
+        if (SENSOR_DRAIN(&more) < 0) {
             more = false;
         }
     }
@@ -380,8 +628,13 @@ static bool sensor_service(void)
     if ((uint16_t)(board_millis() - s_sample_ms) >= 300U) {
         static const uint8_t ok_msg[8] = {'R', 'E', 'I', 'N', 'I', 'T', '\r', '\n'};
         static const uint8_t fail_msg[13] = {'R', 'E', 'I', 'N', 'I', 'T', ' ', 'F', 'A', 'I', 'L', '\r', '\n'};
-        bool ok = (mpu6050_init(&s_axes) == MPU6050_OK);
+        bool ok = (SENSOR_INIT(&s_axes) == MPU6050_OK);
         s_sample_ms = board_millis();  /* give the re-initialised sensor another 300 ms */
+#if APP_MODE == 5
+        if (ok) {
+            imu_restart();             /* the sensor restarted: re-measure the gyro bias (review MODE5-R M1) */
+        }
+#endif
         if (ok && port_tx_room() >= 8U) {
             port_tx_write(ok_msg, 8U);
         } else if (!ok && port_tx_room() >= 13U) {
@@ -393,8 +646,9 @@ static bool sensor_service(void)
 }
 
 /**
- * Start the sensor for modes 2 and 3. If no MPU6050 answers, queue "NO MPU6050 WHO=0xNN\r\n" on UART1 (the TX
- * interrupt keeps sending while the error blink runs) and blink the error code 2 forever.
+ * Start the sensor for modes 2, 3 and 5 (mode 5: gyroscopes on, filter restarted). If no MPU6050 answers, queue
+ * "NO MPU6050 WHO=0xNN\r\n" on UART1 (the TX interrupt keeps sending while the error blink runs) and blink the
+ * error code 2 forever.
  */
 static void sensor_start(void)
 {
@@ -403,7 +657,10 @@ static void sensor_start(void)
                        '0', '0', '\r', '\n', 0U};
     tap_init(&s_tap);
     s_tapped = false;
-    if (mpu6050_init(&s_axes) != MPU6050_OK) {
+#if APP_MODE == 5
+    imu_restart();
+#endif
+    if (SENSOR_INIT(&s_axes) != MPU6050_OK) {
         uint8_t who = mpu6050_who_am_i();
         msg[17] = (uint8_t)hex[(uint8_t)(who >> 4)];
         msg[18] = (uint8_t)hex[(uint8_t)(who & 0x0FU)];
@@ -415,7 +672,7 @@ static void sensor_start(void)
     s_sample_ms = board_millis();     /* sensor watchdog starts now, not at 0 (review GLUE-1R F2) */
 }
 
-#endif /* APP_MODE 2 || 3 */
+#endif /* APP_MODE 2 || 3 || 5 */
 
 #if HC06_SET_115200
 /**
@@ -587,6 +844,39 @@ int main(void)
         }
     }
 
+#elif APP_MODE == 5
+    sensor_start();
+    {
+        static const uint8_t hdr[] = "MODE5 ax,ay,az(512/g),gx,gy,gz(32.8/dps)\r\n";
+        static const uint8_t tap_msg5[5] = {'T', 'A', 'P', '\r', '\n'};
+        uint16_t frame_ms = board_millis();
+        uint16_t tap_ms = 0U;
+        bool tap_on = false;
+
+        if (port_tx_room() >= (uint8_t)(sizeof(hdr) - 1U)) {
+            port_tx_write(hdr, (uint8_t)(sizeof(hdr) - 1U));
+        }
+        for (;;) {
+            if (sensor_service()) {
+                if (port_tx_room() >= 5U) {
+                    port_tx_write(tap_msg5, 5U);
+                }
+                imu_restart();                  /* double tap: re-measure the gyro bias, heading back to the top */
+                tap_on = true;
+                tap_ms = board_millis();
+            }
+            if (tap_on && (uint16_t)(board_millis() - tap_ms) >= 300U) {
+                tap_on = false;
+            }
+            if ((uint16_t)(board_millis() - frame_ms) >= 40U) {   /* ~25 fps */
+                mode5_draw(tap_on);
+                if (show_frame()) {
+                    frame_ms = board_millis();
+                }
+            }
+        }
+    }
+
 #elif APP_MODE == 4
     {
         int8_t rc = gesture_init(100U, 4U);  /* 100 Hz ODR, +-4 g: must match the model */
@@ -607,7 +897,7 @@ int main(void)
     }
 
 #else
-#error "APP_MODE must be 0, 1, 2, 3 or 4"
+#error "APP_MODE must be 0, 1, 2, 3, 4 or 5"
 #endif
 }
 // [END AI-GENERATED]

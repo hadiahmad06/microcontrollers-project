@@ -15,6 +15,7 @@
 /* Register addresses ([RM] section 3, register map table) */
 #define REG_SMPLRT_DIV    0x19u
 #define REG_CONFIG        0x1Au
+#define REG_GYRO_CONFIG   0x1Bu
 #define REG_ACCEL_CONFIG  0x1Cu
 #define REG_FIFO_EN       0x23u
 #define REG_INT_PIN_CFG   0x37u
@@ -31,6 +32,8 @@
 #define INT_FIFO_OFLOW    0x10u   /* INT_STATUS bit 4 FIFO_OFLOW_INT ([RM] 4.17) */
 #define FIFO_BYTES        1024u   /* FIFO size ([PS] 7.17); FIFO_COUNT never exceeds it */
 #define BYTES_PER_SAMPLE  6u      /* ACCEL_XOUT_H .. ACCEL_ZOUT_L */
+#define BYTES_PER_IMU     12u     /* ACCEL_XOUT_H .. ACCEL_ZOUT_L, GYRO_XOUT_H .. GYRO_ZOUT_L (MODE5_spec 1) */
+#define MAX_BURSTS_IMU    8u      /* bursts per mpu6050_drain_imu call (64 samples) */
 #define MAX_BURSTS        4u      /* bursts per mpu6050_drain call (64 samples, as in the former lis3dh.c ruling) */
 
 /* USER_CTRL values ([RM] 4.29): bit 6 FIFO_EN, bit 5 I2C_MST_EN = 0, bit 4 I2C_IF_DIS = 0 (always 0 on the
@@ -39,11 +42,16 @@
 #define USER_CTRL_RESET   0x04u   /* FIFO_RESET = 1 with FIFO_EN = 0 */
 #define USER_CTRL_ON      0x40u   /* FIFO_EN = 1 */
 
+#define MODE_NONE   0u   /* no successful init */
+#define MODE_ACCEL  1u   /* mpu6050_init: 6-byte accel records */
+#define MODE_IMU    2u   /* mpu6050_init_imu: 12-byte accel + gyro records */
+
 static const board_axes_t s_identity = { {0u, 1u, 2u}, {1, 1, 1} };
 
 static const board_axes_t *s_axes = &s_identity;
 static uint8_t s_addr;                                        /* 0 until init succeeds */
 static uint8_t s_who;                                         /* last WHO_AM_I read by the probe */
+static uint8_t s_mode;                                        /* MODE_NONE until an init succeeds (mode guard) */
 static bool    s_resync;                                      /* 1: a FIFO read failed and the FIFO could not be
                                                                  reset yet; the next drain resets it first */
 static uint8_t s_stage[MPU6050_BURST_MAX * BYTES_PER_SAMPLE]; /* drain staging, 96 B (C1.10) */
@@ -84,6 +92,7 @@ static int8_t init_fail(void)
      * TEMP_DIS (3) = 0, CLKSEL (2:0) = 000 internal 8 MHz. This is the power-on value ([RM] section 3). */
     (void)mpu6050_hal_write(s_addr, REG_PWR_MGMT_1, 0x40u);
     s_addr = 0u;
+    s_mode = MODE_NONE;
     return MPU6050_ERR_BUS;
 }
 
@@ -104,7 +113,18 @@ static int8_t read_count(uint16_t *count)
     return 0;
 }
 
-int8_t mpu6050_init(const board_axes_t *axes)
+/**
+ * @brief Probe, configure and start the sensor; shared by mpu6050_init and mpu6050_init_imu.
+ *
+ * imu = false: the accel-only sequence of MPU_spec.md section 3 (HAL calls unchanged since MPU-1).
+ * imu = true: MODE5_spec.md section 1: PWR_MGMT_1 0x09, PWR_MGMT_2 0x00, GYRO_CONFIG 0x10 after ACCEL_CONFIG,
+ * FIFO_EN 0x78.
+ *
+ * @param axes  sensor-to-wand axis table (NULL = identity), kept by pointer.
+ * @param imu   true for accel + gyro, false for accel only.
+ * @return      MPU6050_OK, MPU6050_ERR_SENSOR or MPU6050_ERR_BUS.
+ */
+static int8_t init_common(const board_axes_t *axes, bool imu)
 {
     static const uint8_t cand[2] = { 0x68u, 0x69u };
     uint8_t i;
@@ -113,6 +133,7 @@ int8_t mpu6050_init(const board_axes_t *axes)
 
     s_axes = (axes != 0) ? axes : &s_identity;
     s_addr = 0u;
+    s_mode = MODE_NONE;
     s_resync = false;                  /* init resets the FIFO itself (step 11) */
     s_who = 0u;
 
@@ -132,13 +153,26 @@ int8_t mpu6050_init(const board_axes_t *axes)
         return MPU6050_ERR_SENSOR;
     }
 
-    /* PWR_MGMT_1 = 0x08 ([RM] 4.30): DEVICE_RESET (7) = 0, SLEEP (6) = 0 (wake up), CYCLE (5) = 0, bit 4 reserved = 0,
-     * TEMP_DIS (3) = 1 (temperature sensor off), CLKSEL (2:0) = 000 internal 8 MHz (needed: the gyros go to standby). */
-    if (write_verify(REG_PWR_MGMT_1, 0x08u) != MPU6050_OK) { return init_fail(); }
+    if (imu) {
+        /* PWR_MGMT_1 = 0x09 ([RM] 4.30): DEVICE_RESET (7) = 0, SLEEP (6) = 0 (wake up), CYCLE (5) = 0, bit 4
+         * reserved = 0, TEMP_DIS (3) = 1 (temperature sensor off), CLKSEL (2:0) = 001 PLL with X gyro reference
+         * ("highly recommended" for stability when the gyros run, [RM] 4.30). */
+        if (write_verify(REG_PWR_MGMT_1, 0x09u) != MPU6050_OK) { return init_fail(); }
 
-    /* PWR_MGMT_2 = 0x07 ([RM] 4.31): LP_WAKE_CTRL (7:6) = 00 (unused, CYCLE = 0), STBY_XA/YA/ZA (5:3) = 000
-     * (accelerometer on), STBY_XG/YG/ZG (2:0) = 111 (gyroscopes in standby: accel-only current 500 uA, [PS] 6.3). */
-    if (write_verify(REG_PWR_MGMT_2, 0x07u) != MPU6050_OK) { return init_fail(); }
+        /* PWR_MGMT_2 = 0x00 ([RM] 4.31): LP_WAKE_CTRL (7:6) = 00, STBY_XA/YA/ZA (5:3) = 000 (accelerometer on),
+         * STBY_XG/YG/ZG (2:0) = 000 (all three gyroscopes on). */
+        if (write_verify(REG_PWR_MGMT_2, 0x00u) != MPU6050_OK) { return init_fail(); }
+    } else {
+        /* PWR_MGMT_1 = 0x08 ([RM] 4.30): DEVICE_RESET (7) = 0, SLEEP (6) = 0 (wake up), CYCLE (5) = 0, bit 4 reserved
+         * = 0, TEMP_DIS (3) = 1 (temperature sensor off), CLKSEL (2:0) = 000 internal 8 MHz (needed: the gyros go to
+         * standby). */
+        if (write_verify(REG_PWR_MGMT_1, 0x08u) != MPU6050_OK) { return init_fail(); }
+
+        /* PWR_MGMT_2 = 0x07 ([RM] 4.31): LP_WAKE_CTRL (7:6) = 00 (unused, CYCLE = 0), STBY_XA/YA/ZA (5:3) = 000
+         * (accelerometer on), STBY_XG/YG/ZG (2:0) = 111 (gyroscopes in standby: accel-only current 500 uA,
+         * [PS] 6.3). */
+        if (write_verify(REG_PWR_MGMT_2, 0x07u) != MPU6050_OK) { return init_fail(); }
+    }
 
     /* USER_CTRL = 0x00 ([RM] 4.29): FIFO_EN (6) = 0 so the FIFO_RESET below acts, I2C_MST_EN (5) = 0,
      * I2C_IF_DIS (4) = 0 (MPU-6050: always 0), FIFO_RESET (2) = 0, I2C_MST_RESET (1) = 0, SIG_COND_RESET (0) = 0. */
@@ -158,6 +192,12 @@ int8_t mpu6050_init(const board_axes_t *axes)
      * 8192 LSB/g, [PS] 6.2), bits 2:0 = 000. */
     if (write_verify(REG_ACCEL_CONFIG, 0x08u) != MPU6050_OK) { return init_fail(); }
 
+    if (imu) {
+        /* GYRO_CONFIG = 0x10 ([RM] 4.4): XG_ST/YG_ST/ZG_ST (7:5) = 000 (no self-test), FS_SEL (4:3) = 10
+         * (+/-1000 deg/s, 32.8 LSB/(deg/s), [RM] 4.19), bits 2:0 reserved = 000. */
+        if (write_verify(REG_GYRO_CONFIG, 0x10u) != MPU6050_OK) { return init_fail(); }
+    }
+
     /* INT_PIN_CFG = 0x00 ([RM] 4.15): INT_LEVEL (7) = 0 active high, INT_OPEN (6) = 0 push-pull,
      * LATCH_INT_EN (5) = 0 (50 us pulse), INT_RD_CLEAR (4) = 0 (status cleared only by reading INT_STATUS),
      * FSYNC_INT_LEVEL (3) = 0, FSYNC_INT_EN (2) = 0, I2C_BYPASS_EN (1) = 0, bit 0 reserved = 0. */
@@ -174,14 +214,32 @@ int8_t mpu6050_init(const board_axes_t *axes)
     /* Read INT_STATUS once: its bits clear on read ([RM] 4.17), so a stale FIFO_OFLOW_INT is dropped. */
     if (mpu6050_hal_read(s_addr, REG_INT_STATUS, &st, 1u) < 0) { return init_fail(); }
 
-    /* FIFO_EN = 0x08 ([RM] 4.7): ACCEL_FIFO_EN (3) = 1 (ACCEL_XOUT_H..ACCEL_ZOUT_L, 6 bytes per sample, high byte
-     * first); TEMP_FIFO_EN (7), XG/YG/ZG_FIFO_EN (6:4), SLV2/SLV1/SLV0_FIFO_EN (2:0) = 0. */
-    if (write_verify(REG_FIFO_EN, 0x08u) != MPU6050_OK) { return init_fail(); }
+    if (imu) {
+        /* FIFO_EN = 0x78 ([RM] 4.7): TEMP_FIFO_EN (7) = 0, XG/YG/ZG_FIFO_EN (6:4) = 111, ACCEL_FIFO_EN (3) = 1,
+         * SLV2/SLV1/SLV0_FIFO_EN (2:0) = 0. Data enters the FIFO in register order ([RM] 4.33): ACCEL_XOUT_H..
+         * ACCEL_ZOUT_L (0x3B..0x40) then GYRO_XOUT_H..GYRO_ZOUT_L (0x43..0x48): 12 bytes per sample. */
+        if (write_verify(REG_FIFO_EN, 0x78u) != MPU6050_OK) { return init_fail(); }
+    } else {
+        /* FIFO_EN = 0x08 ([RM] 4.7): ACCEL_FIFO_EN (3) = 1 (ACCEL_XOUT_H..ACCEL_ZOUT_L, 6 bytes per sample, high
+         * byte first); TEMP_FIFO_EN (7), XG/YG/ZG_FIFO_EN (6:4), SLV2/SLV1/SLV0_FIFO_EN (2:0) = 0. */
+        if (write_verify(REG_FIFO_EN, 0x08u) != MPU6050_OK) { return init_fail(); }
+    }
 
     /* USER_CTRL = 0x40 ([RM] 4.29): FIFO_EN (6) = 1 (last: the FIFO starts filling at 100 Hz), all other bits 0. */
     if (write_verify(REG_USER_CTRL, USER_CTRL_ON) != MPU6050_OK) { return init_fail(); }
 
+    s_mode = imu ? MODE_IMU : MODE_ACCEL;
     return MPU6050_OK;
+}
+
+int8_t mpu6050_init(const board_axes_t *axes)
+{
+    return init_common(axes, false);
+}
+
+int8_t mpu6050_init_imu(const board_axes_t *axes)
+{
+    return init_common(axes, true);
 }
 
 uint8_t mpu6050_address(void)
@@ -240,8 +298,58 @@ static int8_t fifo_reset(void)
     return 0;
 }
 
-int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *more)
+/**
+ * @brief Convert the 6 gyro bytes of a 12-byte record (GXH, GXL, GYH, GYL, GZH, GZL) to wand frame (MODE5_spec 1).
+ *
+ * Raw int16 (32.8 LSB per deg/s), not shifted; remapped with the same table rules as mpu6050_unpack. A negated
+ * -32768 does not fit in int16, so it is clamped to 32767.
+ *
+ * @param raw   six bytes as read from the FIFO
+ * @param axes  axis table (NULL = identity; src > 2 is treated as 0, sign other than -1 as +1)
+ * @param out   receives wand X, Y, Z gyro counts
+ */
+static void unpack_gyro(const uint8_t raw[6], const board_axes_t *axes, int16_t out[3])
 {
+    int16_t sv[3];
+    uint8_t k;
+    uint8_t s;
+    const board_axes_t *a = (axes != 0) ? axes : &s_identity;
+
+    for (k = 0u; k < 3u; k++) {
+        /* 16-bit two's complement, high byte first ([RM] 4.19, 4.33). */
+        sv[k] = (int16_t)(((uint16_t)raw[2u * k] << 8) | raw[2u * k + 1u]);
+    }
+    for (k = 0u; k < 3u; k++) {
+        s = a->src[k];
+        if (s > 2u) {
+            s = 0u;
+        }
+        if (a->sign[k] == -1) {
+            out[k] = (sv[s] == INT16_MIN) ? (int16_t)INT16_MAX : (int16_t)(-sv[s]);
+        } else {
+            out[k] = sv[s];
+        }
+    }
+}
+
+/**
+ * @brief FIFO drain shared by mpu6050_drain (6-byte records, 16 per burst, 4 bursts) and mpu6050_drain_imu
+ *        (12-byte records, 8 per burst, 8 bursts). MPU_spec.md section 4 / MODE5_spec.md section 1.
+ *
+ * @param imu      true: 12-byte accel + gyro records delivered through icb; false: 6-byte records through cb.
+ * @param cb       accel-only callback (used when imu is false)
+ * @param icb      accel + gyro callback (used when imu is true)
+ * @param ctx      passed to the callback
+ * @param overrun  see mpu6050_drain (may be NULL)
+ * @param more     see mpu6050_drain (may be NULL)
+ * @return         samples delivered (>= 0) or MPU6050_ERR_BUS.
+ */
+static int16_t drain_common(bool imu, mpu6050_sample_cb cb, mpu6050_imu_cb icb, void *ctx,
+                            uint8_t *overrun, bool *more)
+{
+    const uint8_t  rec     = imu ? (uint8_t)BYTES_PER_IMU : (uint8_t)BYTES_PER_SAMPLE;
+    const uint16_t per     = imu ? (uint16_t)MPU6050_IMU_BURST_MAX : (uint16_t)MPU6050_BURST_MAX;
+    const uint8_t  maxb    = imu ? (uint8_t)MAX_BURSTS_IMU : (uint8_t)MAX_BURSTS;
     uint8_t  st = 0u;
     uint16_t count = 0u;
     uint16_t n;
@@ -251,13 +359,17 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
     bool     first = true;
     int16_t  total = 0;
     int16_t  sample[3];
+    int16_t  gyro[3];
 
     if (overrun != 0) { *overrun = 0u; }
     if (more != 0)    { *more = false; }
     if (s_addr == 0u) { return MPU6050_ERR_BUS; }  /* no successful init: no HAL call */
+    if (s_mode != (imu ? MODE_IMU : MODE_ACCEL)) {
+        return MPU6050_ERR_BUS;                     /* mode guard: the FIFO record size would be wrong; no HAL call */
+    }
 
     if (s_resync) {
-        /* An earlier FIFO read failed part-way and its reset failed too: the byte stream may be off by 1..5 bytes,
+        /* An earlier FIFO read failed part-way and its reset failed too: the byte stream may be misaligned,
          * so every later sample would be garbage. Reset now and report the dropped samples as an overrun. */
         if (overrun != 0) { *overrun = 1u; }
         if (fifo_reset() < 0) {
@@ -274,31 +386,31 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
         return MPU6050_ERR_BUS;
     }
     if (((st & INT_FIFO_OFLOW) != 0u) || (count >= FIFO_BYTES)) {
-        /* C1.6: the oldest bytes were overwritten ([RM] 4.33) and 1024 is not a multiple of 6, so what is left
-         * is misaligned: drop it all and report the overrun. */
+        /* C1.6: the oldest bytes were overwritten ([RM] 4.33) and 1024 is a multiple of neither 6 nor 12, so what
+         * is left is misaligned: drop it all and report the overrun. */
         if (overrun != 0) { *overrun = 1u; }
         if (fifo_reset() < 0) {
             return MPU6050_ERR_BUS;
         }
         return 0;
     }
-    n = (uint16_t)(count / BYTES_PER_SAMPLE);  /* whole samples; a partial one stays for the next drain */
+    n = (uint16_t)(count / rec);  /* whole records; a partial one stays for the next drain */
 
     for (;;) {
-        /* First pass: stop when empty. Re-reads: stop when fewer than 16 samples are left (C1.4). */
-        if (first ? (n == 0u) : (n < MPU6050_BURST_MAX)) {
+        /* First pass: stop when empty. Re-reads: stop when fewer than a full burst is left (C1.4). */
+        if (first ? (n == 0u) : (n < per)) {
             break;
         }
-        if (bursts >= MAX_BURSTS) {
+        if (bursts >= maxb) {
             if (more != 0) { *more = true; }
             break;
         }
         first = false;
-        k = (n < MPU6050_BURST_MAX) ? (uint8_t)n : (uint8_t)MPU6050_BURST_MAX;
+        k = (n < per) ? (uint8_t)n : (uint8_t)per;
 
-        /* One burst of 6*k bytes from FIFO_R_W: every byte comes from the FIFO ([RM] 4.33). */
-        if (mpu6050_hal_read(s_addr, REG_FIFO_R_W, s_stage, (uint8_t)(k * BYTES_PER_SAMPLE)) < 0) {
-            /* Bytes may already have left the FIFO, so it is no longer aligned to 6-byte samples (bench 2026-12-02:
+        /* One burst of rec*k bytes (<= 96) from FIFO_R_W: every byte comes from the FIFO ([RM] 4.33). */
+        if (mpu6050_hal_read(s_addr, REG_FIFO_R_W, s_stage, (uint8_t)(k * rec)) < 0) {
+            /* Bytes may already have left the FIFO, so it is no longer aligned to records (bench 2026-12-02:
              * one I2C glitch turned every later sample into garbage). Drop the FIFO now; if the bus is still down,
              * the next call resets it first. The samples of this burst are lost: report an overrun. */
             if (overrun != 0) { *overrun = 1u; }
@@ -306,8 +418,14 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
             return MPU6050_ERR_BUS;
         }
         for (j = 0u; j < k; j++) {
-            mpu6050_unpack(&s_stage[(uint8_t)(j * BYTES_PER_SAMPLE)], s_axes, sample);
-            cb(sample, ctx);
+            const uint8_t *r = &s_stage[(uint8_t)(j * rec)];
+            mpu6050_unpack(r, s_axes, sample);
+            if (imu) {
+                unpack_gyro(&r[6], s_axes, gyro);
+                icb(sample, gyro, ctx);
+            } else {
+                cb(sample, ctx);
+            }
         }
         total = (int16_t)(total + k);
         bursts++;
@@ -320,8 +438,18 @@ int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *m
             if (more != 0) { *more = true; }
             break;
         }
-        n = (uint16_t)(count / BYTES_PER_SAMPLE);
+        n = (uint16_t)(count / rec);
     }
     return total;
+}
+
+int16_t mpu6050_drain(mpu6050_sample_cb cb, void *ctx, uint8_t *overrun, bool *more)
+{
+    return drain_common(false, cb, 0, ctx, overrun, more);
+}
+
+int16_t mpu6050_drain_imu(mpu6050_imu_cb cb, void *ctx, uint8_t *overrun, bool *more)
+{
+    return drain_common(true, 0, cb, ctx, overrun, more);
 }
 // [END AI-GENERATED]

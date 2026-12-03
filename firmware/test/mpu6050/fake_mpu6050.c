@@ -87,11 +87,51 @@ void fake_sample_bytes(uint16_t seq, uint8_t out[6])
     }
 }
 
+// [AI-GENERATED: Claude Code]  (MPU-3T: gyro in the FIFO)
+uint16_t fake_gyro_word(uint16_t seq, uint8_t axis)
+{
+    uint32_t x;
+    /* regular extremes: -32768 on every axis once in 9 samples, +32767 once in 13 */
+    if ((((uint32_t)seq + 5u * (uint32_t)axis) % 9u) == 0u) { return 0x8000u; }
+    if ((((uint32_t)seq + 2u * (uint32_t)axis) % 13u) == 0u) { return 0x7FFFu; }
+    x = ((uint32_t)seq * 2246822519u) + ((uint32_t)axis * 61729u) + 777u;
+    x ^= x >> 16;
+    x *= 2654435761u;
+    x ^= x >> 13;
+    x *= 668265263u;
+    x ^= x >> 15;
+    return (uint16_t)(x & 0xFFFFu);
+}
+
+uint8_t fake_record_bytes(uint16_t seq, uint8_t out[12])
+{
+    uint8_t n = 0u;
+    uint8_t a;
+    uint8_t en = g_regs[R_FIFO_EN];
+    if ((en & 0x08u) != 0u) {                     /* ACCEL_FIFO_EN: registers 59..64 come first */
+        for (a = 0u; a < 3u; a++) {
+            uint16_t w = fake_sample_word(seq, a);
+            out[n++] = (uint8_t)(w >> 8);
+            out[n++] = (uint8_t)(w & 0xFFu);
+        }
+    }
+    for (a = 0u; a < 3u; a++) {                   /* XG (bit 6), YG (bit 5), ZG (bit 4): registers 67..72 */
+        if ((en & (uint8_t)(0x40u >> a)) != 0u) {
+            uint16_t w = fake_gyro_word(seq, a);
+            out[n++] = (uint8_t)(w >> 8);
+            out[n++] = (uint8_t)(w & 0xFFu);
+        }
+    }
+    return n;
+}
+// [END AI-GENERATED]
+
 uint8_t fake_fifo_active(void)
 {
+    /* accepting data when awake, USER_CTRL FIFO_EN, and at least one of ACCEL / XG / YG / ZG enabled */
     return (uint8_t)(((g_regs[R_PWR_MGMT_1] & 0x40u) == 0u) &&
                      ((g_regs[R_USER_CTRL] & 0x40u) != 0u) &&
-                     ((g_regs[R_FIFO_EN] & 0x08u) != 0u));
+                     ((g_regs[R_FIFO_EN] & 0x78u) != 0u));
 }
 
 /**
@@ -124,11 +164,12 @@ uint16_t fake_push_samples(uint16_t count)
 {
     uint16_t i;
     uint16_t done = 0u;
-    uint8_t b[6];
+    uint8_t b[12];
     for (i = 0u; i < count; i++) {
+        uint8_t len;
         if (!fake_fifo_active()) { break; }
-        fake_sample_bytes(g_seq, b);
-        (void)fake_push_bytes(b, 6u);
+        len = fake_record_bytes(g_seq, b);        /* 6 bytes accel only (0x08), 12 with the gyros (0x78) */
+        (void)fake_push_bytes(b, len);
         g_seq++;
         done++;
     }

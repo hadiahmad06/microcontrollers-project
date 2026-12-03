@@ -33,6 +33,9 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
   (C1.1); window **150 samples (1.5 s)**; segment = 15 samples.
   - Decided: 2026-12-02 by Hadi (overrule). Not contested.
   - Previously: "LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
+- Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six
+  axes over Bluetooth. The gesture pipeline (modes 0 and 4) keeps the operating point above.
+  - Decided: 2026-12-02 by Hadi. Not contested.
 - MCU PIC24FJ64GA002 at **FCY = 16 MHz** (FRC + PLL assumed; BENCH C-5). Every cycle and ms figure uses 16 MIPS.
 - Revisit only through §5B, and only if bench tests show missed taps (C5 Events, software tap) or ±4 g clipping.
 - Decided: 2026-11-14 by Hadi (B8). Not contested.
@@ -302,8 +305,11 @@ Every ISR only sets flags or moves bytes, budget ≈ 15 µs each, 40 µs total f
   (6) no flash write during a show, an IR frame or a capture window. (7) ≥ 300 µs low after the last chunk.
 - **Brightness:** compile-time per-channel cap 32 plus a software limiter on Σ(R+G+B) so the estimated draw stays
   ≤ 300 mA.
-- **Hardware:** 74AHCT125-class level shifter, ≈ 330 Ω series resistor, 500 to 1000 µF across the matrix supply;
-  prefer a separate 5 V supply with common ground (BENCH C-12, C-13).
+- **Hardware:** the matrix runs from the **3.3 V** rail, data straight from RB15 through ≈ 330 Ω (no level shifter);
+  500 to 1000 µF across the matrix supply. 3.3 V is below the old WS2812B's tested supply range (4.5 to 5.5 V,
+  C6b), so colours may be dimmer, but DIN now clears VIH (0.7 × 3.3 V = 2.3 V).
+  - Decided: 2026-12-02 by Hadi (overrule; bench: the 5 V matrix froze and showed noise with 3.3 V data). Not contested.
+  - Previously: "74AHCT125-class level shifter, ≈ 330 Ω series resistor, 500 to 1000 µF across the matrix supply; prefer a separate 5 V supply with common ground (BENCH C-12, C-13)." (C6 contract, Hadi). Overruled 2026-12-02 by Hadi.
 - **Part variant:** compile-time `WS2812_T1L_CYCLES` = 9 (old WS2812B) or 10 (V5); use 9 and a ≥ 300 µs reset
   until the part is known (BENCH C-11).
 - **Show vs UART (B5):** the RX-loop plus 4-LED chunking above. A "host does not transmit during show" rule is

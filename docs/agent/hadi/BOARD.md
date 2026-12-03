@@ -245,6 +245,17 @@ Spec: `briefs/MPU_spec.md`. Toolchain on this Mac: host cc + XC16 v2.10; **no av
 | MPU-2T | Update `test/mpu6050` drain bus-error tests to the amended §4, mutants | test-mpu6050-2 (fresh: test-mpu6050 could not be resumed, its worktree was removed) | **done** (226409 checks PASS real + stand-in; 11/11 mutants caught) | `firmware/test/mpu6050/**` | - |
 | DOC-1 | Contracts (done 2026-12-02), READMEs, TODO T-1, schematic, MPLAB project, AI_USAGE, citations | main | in progress (contracts, READMEs, T-1/T-4, schematic J5 + netlist check, MPLAB lists, AI_USAGE, CITATIONS A12/A13 done; kicad/ and mplab-final-project.X/ are untracked, left for Hadi to commit) | docs, `kicad/`, `mplab-final-project.X/` | - |
 
+## Sprint 9: APP_MODE 5, gyroscope + 6-axis Bluetooth (started 2026-12-02, same branch). Spec: `briefs/MODE5_spec.md`
+
+| ID | Title | Assignee | Status | Writes to | Follow-up tickets |
+|---|---|---|---|---|---|
+| MPU-3 | `mpu6050_init_imu` / `mpu6050_drain_imu` (12-byte accel + gyro records, mode guard), spec §1 | main | **done** (MPU-3T PASS, MODE5-R approve; XC16 0 warnings; bench pending) | `firmware/src/mpu6050.*` | MPU-3T, MPU-3R |
+| MPU-3T | Extend `firmware/test/mpu6050/` for §1: fake gyro FIFO, init_imu sequence, 12-byte drain, mode guard | test-mpu6050-3 | **done** (311429 checks PASS real + stand-in, run by main 2026-12-03; 29/29 mutants caught) | `firmware/test/mpu6050/**` | - |
+| IMU-1 | `imu_fusion.c/.h` integer complementary filter, spec §2 | main | **done** (IMU-1T PASS, MODE5-R approve; XC16 0 warnings) | `firmware/src/imu_fusion.*` | IMU-1T, IMU-1R |
+| IMU-1T | New suite `firmware/test/imu/`: Python reference model + C host test from spec §2 | test-imu | **done** (856300 checks PASS real + stand-in, run by main 2026-12-03; 16/17 mutants caught, 1 equivalent) | `firmware/test/imu/**` | - |
+| APP5-1 | `main.c` APP_MODE 5 (display, 10 ms drain, 6-axis UART), MPLAB project gets imu_fusion.c; default APP_MODE 5 for the bench | main | **done** (MODE5-R fixes applied; modes 0/2/3/5 compile, 0 warnings; hex 2026-12-03 14:03; Hadi must add imu_fusion.c in the open MPLAB IDE; bench pending) | `firmware/app/main.c`, `mplab-final-project.X/nbproject/*` | APP5-1R |
+| MODE5-R | Review of MPU-3, IMU-1, APP5-1 against spec, AGENTS.md, course rules | review-mode5 | **done** (approve with fixes; M1, N1-N5 fixed 2026-12-03; M2 bench note; N6 open) | `reviews/MODE5-R.md` | - |
+
 ## Backlog (later sprints)
 Each implementation ticket gets its own test (T) and review (R) ticket, assigned to
 different subagents from the implementer.
@@ -282,6 +293,7 @@ different subagents from the implementer.
 
 ## Standup log
 _(newest first: done · next · blocked)_
+- 2026-12-03 (sprint 9): MPU-3, IMU-1, APP5-1 done; testers and reviewer resumed after a usage-limit stop and finished. Open: MPU-3T note that a failed overflow-path FIFO reset sets no resync (accel path too, pre-existing); MODE5-R N6 (no UART drop marker). Next: Hadi bench-tests mode 5 (TODO T-4).
 - 2026-12-02 (c): **Done:** bench showed garbled samples after an I2C glitch (FIFO misaligned by a part-read). MPU-2: the driver resets the FIFO after a failed burst (Hadi's decision, C1.6 extended); MPU-2T updated the driver suite (226409 checks PASS, 11/11 mutants). MPLAB project restored twice after the IDE re-saved a stale file list. **Next:** Hadi re-tests on the bench; if glitches are frequent, check SDA/SCL wiring, ground, LED power. **Blocked:** none.
 - 2026-12-02 (b): **Done:** GLUE-1T merged (244 checks PASS on the real code). review-mpu: MPU-1R approve, TAP-1R approve, GLUE-1R approve with fixes; fixes applied (watchdog start time, HAL header, tap.h range checks, mock, AI_USAGE rows) and every host suite + XC16 (APP_MODE 0/2/3/4, record.hex) re-run clean. Tester worktrees removed. **Next:** Hadi: Q8 (tap reset after gaps), Q9 (watchdog in modes 0/4), bench T-4. **Blocked:** sim16 (Linux + avr-gcc).
 - 2026-12-02 (a): **Done:** Sprint 8 code (MPU-1, TAP-1, GLUE-1 core, `4f229c9`). TAP-1T merged (`93e216c`) and MPU-1T merged; the main agent ran both suites against the real code (host): PASS. XC16 v2.10 builds `record.hex` and compiles `main.c` with -Wall -Wextra, 0 warnings (run outside the sandbox; the license check hangs inside it). Schematic: U2 LIS3DH replaced by J5 8-pin SEN0142 header; netlist diff checked with kicad-cli (only the intended nets changed; ERC findings are the same kinds as before). MPLAB project lists swapped. **Next:** GLUE-1T report, review-mpu (MPU-1R/TAP-1R/GLUE-1R), fix findings, commit main.c. **Blocked:** sim16 halves need Linux + avr-gcc; SEN0142 pin order and pull-ups need the bench (TODO T-4).
