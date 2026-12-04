@@ -405,6 +405,12 @@ def test_v1_marks_plan_no_pause_pipe():
             p.stdin.close()
         except BrokenPipeError:
             pass
+        if not p.stdin.closed:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass  # the recorder already exited
+        p.stdin = None  # already closed: Python 3.12 communicate() would flush it and raise ValueError
         out, err = p.communicate(timeout=60)
         eq(p.returncode, 0, err.decode()[-300:])
         m = load(t.P("s.npz"))["marks"]
@@ -455,6 +461,12 @@ def test_v1_atomic_rewrite_every_16_chunks():
             p.stdin.close()
         except BrokenPipeError:
             pass
+        if not p.stdin.closed:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass  # the recorder already exited
+        p.stdin = None  # already closed: Python 3.12 communicate() would flush it and raise ValueError
         out, err = p.communicate(timeout=60)
         eq(p.returncode, 0, err.decode()[-300:])
         need(len(seen) >= 2, "file grew while recording (saw %s)" % sorted(seen))
@@ -696,6 +708,12 @@ def test_v1_f2_no_marks_before_hello_or_during_stall():
             p.stdin.close()
         except BrokenPipeError:
             pass
+        if not p.stdin.closed:
+            try:
+                p.stdin.close()
+            except BrokenPipeError:
+                pass  # the recorder already exited
+        p.stdin = None  # already closed: Python 3.12 communicate() would flush it and raise ValueError
         out, err = p.communicate(timeout=60)
         eq(p.returncode, 0, err.decode()[-300:])
         txt = (out + err).decode("utf-8", "replace")
@@ -847,7 +865,8 @@ def test_v3_marks_out_through_cut_matches_oracle():
     with Tmp() as t:
         src, marks, s = _wand_stream(t, 3)
         rs = [int(x) for x in s["chunk_gaps"][:, 0]] + [int(x) for x in s["ovr"]]
-        sp = write_stream_npz(t.P("S.npz"), s["samples"], gaps=s["chunk_gaps"], ovr=s["ovr"], marks=marks, synthetic=1)
+        # "true_marks.npz", not "S.npz": macOS file names ignore case and s.npz is still open (lazy np.load)
+        sp = write_stream_npz(t.P("true_marks.npz"), s["samples"], gaps=s["chunk_gaps"], ovr=s["ovr"], marks=marks, synthetic=1)
         rc, o, e = cut(t, sp, out="cut.npz")
         eq(rc, 0, e[-300:])
         d = load(t.P("cut.npz"))

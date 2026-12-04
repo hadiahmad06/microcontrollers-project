@@ -2,10 +2,10 @@
 /**
  * @file gesture_port.h
  * @brief Board port of the gesture library: the only hardware dependency of gesture.c besides
- *        lis3dh_hal.h (SPEC 3.7 G1). The PIC24 board implements these in
+ *        mpu6050_hal.h (SPEC 3.7 G1). The PIC24 board implements these in
  *        firmware/hal/pic24/port_pic24.c; host tests implement them with fakes.
  *
- * All five functions are called from the main loop only.
+ * All four functions are called from the main loop only.
  */
 #ifndef GESTURE_PORT_H
 #define GESTURE_PORT_H
@@ -33,16 +33,11 @@ void port_tx_write(const uint8_t *p, uint8_t n);
 uint16_t port_millis(void);
 
 /**
- * Has INT0 (LIS3DH INT1, FIFO watermark/overrun) fired since the last call?
+ * Has INT0 (MPU6050 INT: FIFO overflow pulse) fired since the last call? gesture_poll drains at once when it has.
+ * (The click flag of the LIS3DH era is gone: the double tap is detected in software, tap.c.)
  * @return true once per event burst; the flag is read and cleared atomically
  */
 bool port_take_fifo_flag(void);
-
-/**
- * Has INT1 (LIS3DH INT2, click) fired since the last call?
- * @return true once per event burst; the flag is read and cleared atomically
- */
-bool port_take_click_flag(void);
 
 #endif /* GESTURE_PORT_H */
 // [END AI-GENERATED]

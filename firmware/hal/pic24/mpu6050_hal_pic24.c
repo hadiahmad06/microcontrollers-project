@@ -1,13 +1,16 @@
 // [AI-GENERATED: Claude Code]
 /**
- * @file lis3dh_hal_pic24.c
- * @brief lis3dh_hal.h on I2C1, 400 kHz master, polled, every wait bounded.
+ * @file mpu6050_hal_pic24.c
+ * @brief mpu6050_hal.h on I2C1, 400 kHz master, polled, every wait bounded (renamed from lis3dh_hal_pic24.c,
+ *        same I2C code; MPU6050 swap 2026-12-02).
  *
- * UNVERIFIED: not compiled with XC16; register names from memory.
+ * Compiled with XC16 v2.10 (-Wall -Wextra, no warnings) on 2026-12-02; NOT yet run on the bench with an MPU6050.
+ * Register names checked by the XC16 build; bit meanings below are from memory.
  * Sources (from memory, page not re-read): DS39881 I2C chapter and FRM "Inter-Integrated Circuit
  * (I2C)": I2C1CON (I2CEN, SEN, RSEN, PEN, RCEN, ACKEN, ACKDT, DISSLW), I2C1STAT (TBF, RBF, TRSTAT,
  * ACKSTAT, BCL, IWCOL, I2COV), I2C1BRG = FCY/FSCL - FCY/1e7 - 1 -> 38 for 394 kHz (C6.1; C6a 3.x).
- * LIS3DH protocol: DocID17530 section 5.1 (sub-address with bit 7 = auto-increment, repeated start).
+ * MPU6050 protocol: PS-MPU-6000A-00 Rev 3.4 section 9.3 (register address, repeated start for reads; the device
+ * increments the register address itself during a burst, except at FIFO_R_W).
  *
  * Called from the main loop only. Returns 0 on success, -1 on a bounded-wait timeout or bus
  * collision (the module is then reset), -2 on a NACK (STOP is still sent).
@@ -15,11 +18,11 @@
 #include <stdint.h>
 
 #include "board.h"
-#include "lis3dh_hal.h"
+#include "mpu6050_hal.h"
 #include "p24_regs.h"
 
 /** Maximum polling iterations per wait. One I2C byte at 400 kHz is ~25 us (~400 FCY); at about 8-12 FCY per
- *  iteration this bound is about 10-15 ms, far above any legal clock-stretch of the LIS3DH. A dead bus
+ *  iteration this bound is about 10-15 ms, far above any legal clock-stretch of the MPU6050. A dead bus
  *  therefore stalls the main loop 10+ ms per failed call (gesture_init probing two addresses: ~60 ms). */
 #define I2C_SPIN_MAX 20000U
 
@@ -81,7 +84,7 @@ static void i2c_reset(void)
     I2C1CONbits.I2CEN = 1;             /* I2CEN = 1: module back on */
 }
 
-void lis3dh_hal_pic24_init(void)
+void mpu6050_hal_pic24_init(void)
 {
     I2C1CON = 0;                       /* I2CEN=0 (pins are GPIO for the recovery below); 7-bit address (A10M=0); all sequences idle */
     I2C1BRG = 38;                      /* I2C1BRG = 38: FSCL = FCY / (38 + 1 + FCY/1e7) ~ 394 kHz at 16 MHz */
@@ -118,7 +121,7 @@ static int8_t i2c_send(uint8_t b)
     return 0;
 }
 
-int8_t lis3dh_hal_write(uint8_t addr7, uint8_t reg, uint8_t val)
+int8_t mpu6050_hal_write(uint8_t addr7, uint8_t reg, uint8_t val)
 {
     int8_t rc;
 
@@ -127,7 +130,7 @@ int8_t lis3dh_hal_write(uint8_t addr7, uint8_t reg, uint8_t val)
     I2C_WAIT(I2C_SEQ_IDLE());
 
     rc = i2c_send((uint8_t)(addr7 << 1)); /* address byte, R/W = 0 (write) */
-    if (rc == 0) { rc = i2c_send(reg); }  /* register sub-address */
+    if (rc == 0) { rc = i2c_send(reg); }  /* register address */
     if (rc == 0) { rc = i2c_send(val); }  /* data byte */
     if (rc == -1) {
         return -1;                     /* module already reset */
@@ -138,7 +141,7 @@ int8_t lis3dh_hal_write(uint8_t addr7, uint8_t reg, uint8_t val)
     return rc;                         /* 0 or -2 (NACK, after the STOP) */
 }
 
-int8_t lis3dh_hal_read(uint8_t addr7, uint8_t reg, uint8_t *buf, uint8_t n)
+int8_t mpu6050_hal_read(uint8_t addr7, uint8_t reg, uint8_t *buf, uint8_t n)
 {
     int8_t rc;
     uint8_t i;
@@ -152,7 +155,7 @@ int8_t lis3dh_hal_read(uint8_t addr7, uint8_t reg, uint8_t *buf, uint8_t n)
     I2C_WAIT(I2C_SEQ_IDLE());
 
     rc = i2c_send((uint8_t)(addr7 << 1)); /* address, R/W = 0: select the register */
-    if (rc == 0) { rc = i2c_send(reg); }  /* sub-address (caller sets bit 7 for auto-increment) */
+    if (rc == 0) { rc = i2c_send(reg); }  /* register address (no flag bit: the MPU6050 auto-increments) */
     if (rc == -1) {
         return -1;
     }
@@ -162,7 +165,7 @@ int8_t lis3dh_hal_read(uint8_t addr7, uint8_t reg, uint8_t *buf, uint8_t n)
 
     I2C1CONbits.RSEN = 1;              /* RSEN = 1: repeated START */
     I2C_WAIT(I2C_SEQ_IDLE());
-    rc = i2c_send((uint8_t)((addr7 << 1) | 1U)); /* address, R/W = 1 (read) */
+    rc = i2c_send((uint8_t)(((unsigned int)addr7 << 1) | 1U)); /* address, R/W = 1 (read) */
     if (rc == -1) {
         return -1;
     }

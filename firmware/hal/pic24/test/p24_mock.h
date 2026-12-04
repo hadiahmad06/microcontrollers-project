@@ -33,8 +33,8 @@ extern volatile struct { P24_BIT(TRISB4); P24_BIT(TRISB7); P24_BIT(TRISB8); P24_
                          P24_BIT(TRISB14); } TRISBbits;
 extern volatile struct { P24_BIT(LATB4); P24_BIT(LATB8); P24_BIT(LATB13); } LATBbits;
 extern volatile struct { P24_BIT(RB9); } PORTBbits;
+extern volatile struct { P24_BIT(CN23PUE); } CNPU2bits;   /* checked in XC16 v2.10 p24FJ64GA002.h, 2026-12-02 */
 void __builtin_nop(void);
-extern volatile struct { unsigned int : 8; unsigned int INT1R : 5; } RPINR0bits;
 extern volatile struct { unsigned int U1RXR : 5; } RPINR18bits;
 extern volatile struct { unsigned int RP12R : 5; unsigned int : 3; unsigned int RP13R : 5; } RPOR6bits;
 

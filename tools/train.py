@@ -49,6 +49,7 @@ import numpy as np
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
+import gesture_labels  # noqa: E402
 import export_model  # noqa: E402  (fallback_needed; the exporter CLI is run as a subprocess)
 import features_ref  # noqa: E402
 import infer_ref  # noqa: E402
@@ -56,8 +57,7 @@ import infer_ref  # noqa: E402
 N_CLASSES = 9
 N_FEATURES = features_ref.FEAT_COUNT
 N_HIDDEN = 16             # C4.2: mlp.c static-asserts GM_N_HIDDEN == 16
-CLASS_NAMES = ["none", "swipe_right", "swipe_left", "raise", "push_down",
-               "circle_cw", "circle_ccw", "twist", "thrust"]
+CLASS_NAMES = list(gesture_labels.LABELS)  # one source of truth for the class names (C5.1)
 DEFAULT_K = 64.0          # x8 / K brings the typical input to about +-0.3 (extremes about +-2)
 EXPORTER = os.path.join(_HERE, "export_model.py")
 MIN_FALLBACK_N = 500      # C4.3: the fallback criterion needs a set of at least this many windows

@@ -74,6 +74,11 @@ _Agent IDs only work inside the session that started them. After a handoff, star
 | sweep-1 | Sonnet 5.5 / medium (worktree) | fix round | SW-1 | done |
 | fix-knn | Sonnet 5.5 / medium (worktree) | fix round | SW-2a | done (branch, waits for SW-2b) |
 | review-17 | Sonnet 5.5 / medium (worktree) | pre-merge reviewer | PR-2R | done: MERGE AFTER FIXES |
+| test-mpu6050 | Sonnet 5.5 / medium (worktree) | tester | MPU-1T | done (merged 2026-12-02) |
+| test-tap | Sonnet 5.5 / medium (worktree) | tester | TAP-1T | done (merged 93e216c) |
+| test-gesture | Sonnet 5.5 / medium (worktree) | tester | GLUE-1T | done (merged 2026-12-02) |
+| review-mpu | Sonnet 5.5 / medium (main checkout, read-only except its 3 review files: it must see the uncommitted main.c) | reviewer | MPU-1R, TAP-1R, GLUE-1R | done |
+| test-mpu6050-2 | Sonnet 5.5 / medium (main checkout, writes only firmware/test/mpu6050/**) | tester | MPU-2T | done |
 
 ## Sprint 0: Framework (carried over)
 | ID | Title | Assignee | Status | Notes |
@@ -216,6 +221,41 @@ T-trig_spec.md, T-c2tx_spec.md). Subagent budget ~60 tool calls each (Hadi: "pre
 | 3.7 | `gesture.c` glue (spec `briefs/3.7_spec.md`), host-tested with fake LIS3DH + fake port | impl-gesture | **done** (3.7T merged: 219 checks PASS, 11 suites PASS; rulings 3.7T-1/-2 favour impl; 3.7R review-28 done: MERGE AFTER FIXES → 3.7F (OVR placement, chunk reset, pump before continued drain) + 3.7TF (set_trigger, stream-off, bus-error tests) **done**, merged; 271 checks, 11 suites PASS (main reran); 3.7 ✅), merged `1668941`: scratch e2e == trigger_ref + infer_ref on 10 gestures, bring-up 201 contiguous chunks; bss 160 B avr incl. trigger_t/x8/c2_tx; `make test` 10 suites PASS (main reran). 3.7T test-gesture in progress | `firmware/src/gesture.*` | 3.7T, 3.7R |
 | HAL | PIC24 HAL + `firmware/app/main_record.c` + Mac `firmware/build/Makefile` + `gesture_port.h` (spec `briefs/HAL_spec.md`); UNVERIFIED until Hadi builds with XC16 | impl-hal | **done**, merged: `make -C firmware/build check` OK (mock only); list of unsure register names in `firmware/hal/pic24/README.md` | `firmware/{hal,app,build}/**`, `firmware/src/gesture_port.h` | HAL-R (review-26: **done**, MERGE AFTER FIXES: F1 POSCMOD high; F3-F8, F10 → HAL-F **done**, merged `5548052`; check OK) |
 
+## Sprint 7: bench bring-up (started 2026-11-18, branch `claude/rgb-led-accelerometer-netlist-5dd65b`)
+| ID | Title | Assignee | Status | Writes to | Follow-up tickets |
+|---|---|---|---|---|---|
+| B7-1 | APP_MODE debug modes 0-4, WS2812 driver, HC-06 baud helper, no-INT2 overrule | main | review fixes in; awaiting bench test of modes 0/2/4 + HC-06 (TODO T-3: no separate test ticket) | `firmware/app/main.c`, `firmware/hal/pic24/ws2812_*`, `config_bits.c`, `models/gesture_model.h` | B7-1R |
+| B7-1R | Review of PR #6 (hadiahmad06/microcontrollers-project#6) | review-31 | done: MERGE AFTER FIXES; F1-F6 fixed by main 2026-11-18, F7 n/a (human-written line) | `reviews/B7-1R.md` | none |
+
+## Sprint 8: LIS3DH → MPU6050 swap (started 2026-12-02, branch `claude/rgb-led-accelerometer-netlist-5dd65b`)
+Hadi's decision 2026-12-02 ("Make the swap. fully", overrule of CONTRACTS C0; software double tap; board DFRobot SEN0142).
+Spec: `briefs/MPU_spec.md`. Toolchain on this Mac: host cc + XC16 v2.10; **no avr-gcc/simavr**, so sim16 halves are not run here.
+| ID | Title | Assignee | Status | Writes to | Follow-up tickets |
+|---|---|---|---|---|---|
+| MPU-1 | `mpu6050.c/.h`, `mpu6050_hal.h`, `board_axes.h` types, PIC24 HAL rename | main | **done** (MPU-1T PASS, MPU-1R approve, XC16 0 warnings; bench pending T-4) | `firmware/src/mpu6050*`, `board_axes.h`, `firmware/hal/pic24/mpu6050_hal_pic24.c` | MPU-1T, MPU-1R |
+| MPU-1T | Suite `firmware/test/mpu6050/`: fake MPU6050 register model, tests from spec §1-§4, spec stand-in | test-mpu6050 | **done** (16 groups, 226293 checks PASS on the real driver, host; 20/20 mutants caught; sim16 not run, no avr-gcc) | `firmware/test/mpu6050/**` | - |
+| MPU-1R | Review of MPU-1 against spec, AGENTS.md, course rules | review-mpu | **done** (approve; F1 fixed, F2 kept by contract) | `reviews/MPU-1R.md` | - |
+| TAP-1 | `tap.c/.h` software double tap (spec §5) | main | **done** (TAP-1T PASS, TAP-1R approve; TAP_THS tuning pending T-4) | `firmware/src/tap.*` | TAP-1T, TAP-1R |
+| TAP-1T | Suite `firmware/test/tap/`: Python oracle `tap_ref.py`, directed + random vectors, stand-in | test-tap | **done** (merged 93e216c: 33217 checks default, 31830 override, 0 failures, host; 13/13 mutants caught) | `firmware/test/tap/**` | - |
+| TAP-1R | Review of TAP-1 | review-mpu | **done** (approve; F1 fixed: #error range checks) | `reviews/TAP-1R.md` | - |
+| GLUE-1 | gesture.c, gesture_port.h, PIC24 port/board, main.c, main_record.c onto MPU6050 + tap (spec §6) | main | **done** (GLUE-1T PASS 244 checks, GLUE-1R fixes applied; Q8/Q9 open for Hadi) | `firmware/src/gesture.*`, `gesture_port.h`, `firmware/hal/pic24/*`, `firmware/app/*` | GLUE-1T, GLUE-1R |
+| GLUE-1T | Gesture suite onto a fake MPU6050 and software taps | test-gesture | **done** (244 checks, 0 failed on the real code, host; 4/4 mutants caught incl. tap latch read before capture_push) | `firmware/test/gesture/**` | - |
+| GLUE-1R | Review of GLUE-1 | review-mpu | **done** (approve with fixes; F1-F4, F7 resolved; F5/F6 → open_questions Q8) | `reviews/GLUE-1R.md` | - |
+| MPU-2 | Bench fix: reset the FIFO after a failed FIFO burst read (one I2C glitch made every later sample garbage); C1.6 extended, spec §4 amended | main | **done** (MPU-2T PASS on the real driver; gesture 244 PASS; MPLAB hex 15:12; bench re-test pending) | `firmware/src/mpu6050.*` | MPU-2T |
+| MPU-2T | Update `test/mpu6050` drain bus-error tests to the amended §4, mutants | test-mpu6050-2 (fresh: test-mpu6050 could not be resumed, its worktree was removed) | **done** (226409 checks PASS real + stand-in; 11/11 mutants caught) | `firmware/test/mpu6050/**` | - |
+| DOC-1 | Contracts (done 2026-12-02), READMEs, TODO T-1, schematic, MPLAB project, AI_USAGE, citations | main | in progress (contracts, READMEs, T-1/T-4, schematic J5 + netlist check, MPLAB lists, AI_USAGE, CITATIONS A12/A13 done; kicad/ and mplab-final-project.X/ are untracked, left for Hadi to commit) | docs, `kicad/`, `mplab-final-project.X/` | - |
+
+## Sprint 9: APP_MODE 5, gyroscope + 6-axis Bluetooth (started 2026-12-02, same branch). Spec: `briefs/MODE5_spec.md`
+
+| ID | Title | Assignee | Status | Writes to | Follow-up tickets |
+|---|---|---|---|---|---|
+| MPU-3 | `mpu6050_init_imu` / `mpu6050_drain_imu` (12-byte accel + gyro records, mode guard), spec §1 | main | **done** (MPU-3T PASS, MODE5-R approve; XC16 0 warnings; bench pending) | `firmware/src/mpu6050.*` | MPU-3T, MPU-3R |
+| MPU-3T | Extend `firmware/test/mpu6050/` for §1: fake gyro FIFO, init_imu sequence, 12-byte drain, mode guard | test-mpu6050-3 | **done** (311429 checks PASS real + stand-in, run by main 2026-12-03; 29/29 mutants caught) | `firmware/test/mpu6050/**` | - |
+| IMU-1 | `imu_fusion.c/.h` integer complementary filter, spec §2 | main | **done** (IMU-1T PASS, MODE5-R approve; XC16 0 warnings) | `firmware/src/imu_fusion.*` | IMU-1T, IMU-1R |
+| IMU-1T | New suite `firmware/test/imu/`: Python reference model + C host test from spec §2 | test-imu | **done** (856300 checks PASS real + stand-in, run by main 2026-12-03; 16/17 mutants caught, 1 equivalent) | `firmware/test/imu/**` | - |
+| APP5-1 | `main.c` APP_MODE 5 (display, 10 ms drain, 6-axis UART), MPLAB project gets imu_fusion.c; default APP_MODE 5 for the bench | main | **done** (MODE5-R fixes applied; modes 0/2/3/5 compile, 0 warnings; hex 2026-12-03 14:03; Hadi must add imu_fusion.c in the open MPLAB IDE; bench pending) | `firmware/app/main.c`, `mplab-final-project.X/nbproject/*` | APP5-1R |
+| MODE5-R | Review of MPU-3, IMU-1, APP5-1 against spec, AGENTS.md, course rules | review-mode5 | **done** (approve with fixes; M1, N1-N5 fixed 2026-12-03; M2 bench note; N6 open) | `reviews/MODE5-R.md` | - |
+
 ## Backlog (later sprints)
 Each implementation ticket gets its own test (T) and review (R) ticket, assigned to
 different subagents from the implementer.
@@ -253,6 +293,10 @@ different subagents from the implementer.
 
 ## Standup log
 _(newest first: done · next · blocked)_
+- 2026-12-03 (sprint 9): MPU-3, IMU-1, APP5-1 done; testers and reviewer resumed after a usage-limit stop and finished. Open: MPU-3T note that a failed overflow-path FIFO reset sets no resync (accel path too, pre-existing); MODE5-R N6 (no UART drop marker). Next: Hadi bench-tests mode 5 (TODO T-4).
+- 2026-12-02 (c): **Done:** bench showed garbled samples after an I2C glitch (FIFO misaligned by a part-read). MPU-2: the driver resets the FIFO after a failed burst (Hadi's decision, C1.6 extended); MPU-2T updated the driver suite (226409 checks PASS, 11/11 mutants). MPLAB project restored twice after the IDE re-saved a stale file list. **Next:** Hadi re-tests on the bench; if glitches are frequent, check SDA/SCL wiring, ground, LED power. **Blocked:** none.
+- 2026-12-02 (b): **Done:** GLUE-1T merged (244 checks PASS on the real code). review-mpu: MPU-1R approve, TAP-1R approve, GLUE-1R approve with fixes; fixes applied (watchdog start time, HAL header, tap.h range checks, mock, AI_USAGE rows) and every host suite + XC16 (APP_MODE 0/2/3/4, record.hex) re-run clean. Tester worktrees removed. **Next:** Hadi: Q8 (tap reset after gaps), Q9 (watchdog in modes 0/4), bench T-4. **Blocked:** sim16 (Linux + avr-gcc).
+- 2026-12-02 (a): **Done:** Sprint 8 code (MPU-1, TAP-1, GLUE-1 core, `4f229c9`). TAP-1T merged (`93e216c`) and MPU-1T merged; the main agent ran both suites against the real code (host): PASS. XC16 v2.10 builds `record.hex` and compiles `main.c` with -Wall -Wextra, 0 warnings (run outside the sandbox; the license check hangs inside it). Schematic: U2 LIS3DH replaced by J5 8-pin SEN0142 header; netlist diff checked with kicad-cli (only the intended nets changed; ERC findings are the same kinds as before). MPLAB project lists swapped. **Next:** GLUE-1T report, review-mpu (MPU-1R/TAP-1R/GLUE-1R), fix findings, commit main.c. **Blocked:** sim16 halves need Linux + avr-gcc; SEN0142 pin order and pull-ups need the bench (TODO T-4).
 - 2026-11-16 (b): **Done:** T-trig, T-c2tx, W2-4, W2-5, 3.7, HAL + all their reviews (MERGE AFTER FIXES each); 10 suites PASS. Usage limit stopped 5 agents at ~12:00 UTC; resumed after reset. **Next:** fix rounds W2-4F/TF, W2-5F2/TF2, 3.7T, W2-6/T, then reviews 3.7R, W2-6R, then the sprint PR. **Blocked:** XC16 build + flash (Hadi's Mac).
 - 2026-11-16 (a): Hadi offline: open questions become working assumptions; Sprint 6 (training pipeline) started with 7 agents.
 - 2026-11-15 (aa): **SPRINTS 3-4 CLOSED.** PR #2 merged (`c82ad0a`) after PR-3R and a clean run. Remaining work needs Hadi (Q1-Q8) or the Mac (G3, HAL, WS2812 asm). Report draft and citations are ready for the team to edit.

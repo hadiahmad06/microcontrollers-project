@@ -1,9 +1,10 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file main_record.c
- * @brief Recording firmware: streams raw LIS3DH windows to the PC (tools/recorder.py) over UART1.
+ * @brief Recording firmware: streams raw MPU6050 windows to the PC (tools/recorder.py) over UART1.
  *
- * UNVERIFIED: not compiled with XC16; register names from memory. Implements SPEC 3.7 G3.
+ * Compiled with XC16 v2.10 (0 warnings, record.hex and bringup.hex) on 2026-12-03; not yet run on the bench with the
+ * MPU6050. Implements SPEC 3.7 G3.
  * WORKING ASSUMPTION: open_questions Q1 (C2), Q2 (trigger C1b), Q3 (keep C1.6), not decided.
  * Build with -DGESTURE_BRINGUP_SAMPLES=1 for bringup.hex (continuous SAMPLES stream, no classifier).
  * The model header may be synthetic-trained; the recorder ignores the on-device result.
@@ -21,7 +22,7 @@
 
 /** Blink codes for board_error_blink (see board.h). */
 #define ERR_CONFIG  3   /* gesture_init returned -1: odr/range differs from the model */
-#define ERR_SENSOR  2   /* gesture_init returned -2: LIS3DH not found / I2C failure */
+#define ERR_SENSOR  2   /* gesture_init returned -2: MPU6050 not found / I2C failure */
 #define ERR_OTHER   4   /* any other non-zero code */
 
 /**

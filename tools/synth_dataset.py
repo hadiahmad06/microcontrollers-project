@@ -34,15 +34,18 @@ Usage:  python3 tools/synth_dataset.py --out ds.npz --per-class 120 --seed 1
 """
 import argparse
 import math
+import os
 import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gesture_labels  # noqa: E402
+
 WINDOW_LEN = 150
 N_CLASSES = 9
 START_TILT_MAX_DEG = 35.0   # all classes start within this cone around up (Z)
-CLASS_NAMES = ["none", "swipe_right", "swipe_left", "raise", "push_down",
-               "circle_cw", "circle_ccw", "twist", "thrust"]
+CLASS_NAMES = list(gesture_labels.LABELS)  # one source of truth for the class names (C5.1)
 
 
 def _unit(rng):

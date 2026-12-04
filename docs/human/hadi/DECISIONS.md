@@ -116,3 +116,43 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "Continue without me, prioritize the training pipeline. I want to be able to start training in the near future."
 - Context: Hadi offline; the agent works without asking questions.
 - Supersedes: none
+
+## 2026-11-18: LIS3DH breakout has no INT2; overrule C6.1
+- Statement: "my LIS3DH only has Vin 3Vo GND SCL SDA SDO CS INT A1 A2 A3" / "option 1: overrule. note it in some todo place, we can do big fixes later."
+- Context: Adafruit LIS3DH breakout exposes only INT (= INT1). CONTRACTS.md C6.1 routed the click to INT2 → RB12. The click path is now a working assumption (poll CLICK_SRC on each FIFO drain); firmware fix deferred to docs/agent/hadi/TODO.md.
+- Supersedes: none (overrules the CONTRACTS.md C6.1 INT2 line of 2026-11-14)
+
+## 2026-12-02: Swap the LIS3DH for an MPU6050, fully (overrule C0)
+- Statement: "Make the swap. fully" (answered "Overrule" to the conflict with CONTRACTS.md C0/C1.4/C1.6/C5/C6.1)
+- Context: replace the LIS3DH with an MPU6050 everywhere: driver, HAL, tests, contracts, schematic. Overrules the LIS3DH lines of CONTRACTS.md C0 (2026-11-14) and C6.1 (2026-11-18).
+- Supersedes: none (overrules "LIS3DH at 100 Hz ODR, ±4 g, high-resolution (12-bit)", CONTRACTS.md C0, 2026-11-14)
+
+## 2026-12-02: Double tap comes from a software detector
+- Statement: "Software detector" (answered to: "The MPU6050 has no hardware double-tap (no click engine). What should happen to double-tap (mode 3 re-zero, GESTURE_EVT_DOUBLE_TAP)?" with option "New tap.c/.h module that finds two sharp spikes within a time window in the drained samples")
+- Context: the MPU6050 has no click engine; GESTURE_EVT_DOUBLE_TAP and the mode 3 re-zero now come from firmware/src/tap.c.
+- Supersedes: none (replaces the LIS3DH CLICK_SRC path of CONTRACTS.md C5 Events and C6.1)
+
+## 2026-12-02: The MPU6050 board is the DFRobot SEN0142
+- Statement: "SEN0142" (answered to: "Which MPU6050 board do you have?")
+- Context: pin order and AD0 default are not stated on the DFRobot wiki; the schematic pinout must be checked against the board's silkscreen. Firmware probes 0x68 and 0x69.
+- Supersedes: none
+
+## 2026-12-02: Reset the MPU6050 FIFO after a failed FIFO read
+- Statement: "Yes, add the fix" (answered to: "if a FIFO read fails partway, reset the FIFO, like the overflow path already does. Should I make that change?")
+- Context: on the bench the level display went haywire after a glitch; a part-read left the FIFO misaligned and every later sample was garbage.
+- Supersedes: none (extends CONTRACTS.md C1.6)
+
+## 2026-12-02: LED matrix powered from 3.3 V
+- Statement: "i just attached it to 3.3V instead"
+- Context: with 5 V power and 3.3 V data the matrix froze and showed noise; this replaces the level shifter in CONTRACTS.md C6. Conflict raised; Hadi chose "Overrule".
+- Supersedes: CONTRACTS.md C6 Hardware (74AHCT125 level shifter, 5 V supply)
+
+## 2026-12-02: Test mode 5 uses the gyroscope
+- Statement: "can you start using the gyroscope data as well? ... you can put it in a different test mode 5 and make it visually intuitive. the led doesnt have to output raw data, it can be derived data ... (like subtracting gravity by using the gyroscope)"
+- Context: the design of the derived display was left to the agent ("idk exactly how that would work").
+- Supersedes: none (C0 keeps the gyro in standby for modes 0-4)
+
+## 2026-12-02: Test mode 5 streams all six axes over Bluetooth
+- Statement: "also the test mdoe 5 should also use bluetooth with all 6 axises."
+- Context: mode 5 UART1 / HC-06 output.
+- Supersedes: none
