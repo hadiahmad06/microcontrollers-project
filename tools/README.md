@@ -3,6 +3,15 @@
 
 Host-side Python tools (Python 3, numpy needed for `export_model.py` only).
 
+## bt.sh: pair the HC-06 and keep its Bluetooth link open (macOS)
+macOS drops the Bluetooth link when the last program closes it, e.g. when you close `screen`. `bt.sh` runs one
+background logger that holds the link and writes to `~/bt_logs/`; you watch the log, so closing windows is harmless.
+`tools/bt.sh pair` once (uses `blueutil`, PIN 1234), then `tools/bt.sh start`, `tools/bt.sh watch`, `tools/bt.sh status`,
+`tools/bt.sh stop` (ends the link). If macOS made a `/dev/cu.*HC-06*` port it reads that; otherwise it connects directly
+over RFCOMM with `bt_rfcomm.swift` (built with `swiftc` on first use) and reconnects by itself after a board reset.
+`tools/bt.sh record <recorder.py args>` records training data over the link (see `RECORDING.md` 1b).
+Your terminal app needs Bluetooth access (Privacy & Security > Bluetooth). Don't open the port in `screen` while it runs.
+
 ## infer_ref.py: integer reference inference (C4/C5)
 
 Bit-exact model of the firmware path, integers only. Stages are separate functions so a test

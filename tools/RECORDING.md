@@ -1,6 +1,23 @@
 <!-- [AI-GENERATED: Claude Code] -->
 # Recording gesture data with a real wand
 
+## 0. The whole process at a glance (2026-12-03)
+1. **Flash the recording firmware.** In MPLAB X set `APP_MODE 4` in `firmware/app/main.c` (same behaviour as
+   `firmware/app/main_record.c`, plus the on-device icon) and Make and Program. Command-line alternative:
+   `make -C firmware/build record.hex MODEL=../models/synthetic_bootstrap_model.h`. The model in the recording
+   firmware does not matter: the recorder keeps the raw windows and YOUR label.
+2. **Link.** Over the HC-06: `tools/bt.sh pair` once, then record with `tools/bt.sh record <recorder args>` (it runs
+   `recorder.py` on the live Bluetooth link; section 1b). Over a USB-serial cable: `recorder.py --port ...` (section 1).
+3. **Record** one session per sitting (section 2), different `--session` each time, `--subject` per person.
+4. **Check and clean** (section 3), **merge and train** (section 4): `train.py` writes `gesture_model.h` and
+   `report.md` (test-set accuracy and confusion matrix, integer path).
+5. **Use the model:** point `firmware/models/gesture_model.h` at the new header (see `firmware/models/README.md`), set
+   `APP_MODE 0`, build, flash. Score a model on new recordings with `tools/evaluate_model.py`.
+
+What does NOT feed training: the text streams of APP_MODE 2, 3 and 5 (`x,y,z` / `ax,ay,az,gx,gy,gz`). They are bench
+views. The model is accelerometer-only (150 x 3 windows, 60 features, C3/C4); using the gyroscope for training would be
+a contract change for the team (C0, C1, C3, C4), not a tool change.
+
 WORKING ASSUMPTION: open_questions Q1 (C2 as proposed), not decided. Needs the C2 firmware streaming build.
 Python 3 and numpy only; pyserial is optional (a POSIX fallback is built in, Linux/macOS).
 
@@ -13,6 +30,16 @@ The wand sends HELLO beacons every 2 s, so a short test run shows whether the li
 `waiting for HELLO` until one arrives; with `--count 1` it stops after one window and stores that window, delete the
 test file afterwards; with no window recorded no output file is created):
 `python3 tools/recorder.py --port /dev/ttyUSB0 --out /tmp/test.npz --label none --count 1`
+
+## 1b. Over Bluetooth (HC-06, macOS)
+`tools/bt.sh pair` once (needs `blueutil`, PIN 1234). Then every recorder command of this file works with
+`tools/bt.sh record` in place of `python3 tools/recorder.py --port DEV`, for example:
+```
+tools/bt.sh record --out data/s1.npz --subject 1 --session 0 --plan "none:30,swipe_right:30,swipe_left:30"
+```
+`bt.sh record` stops a running `bt.sh start` logger (only one program can hold the link), feeds the link into a FIFO
+and runs `recorder.py --input FIFO`, so prompts and Enter work as usual. If the link drops (board reset), it reconnects
+and the recorder keeps going. Link messages: `~/bt_logs/link.txt`.
 
 ## 2. Record a session (guided)
 ```

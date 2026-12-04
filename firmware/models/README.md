@@ -9,4 +9,6 @@
   `python3 tools/train.py --data ds.npz --out-dir out --epochs 30 --seed 1` (GM_MODEL_HASH 0x96CC9410).
 - After the first real recordings: `python3 tools/train.py --data s1.npz --data s2.npz ... --out-dir real1` and build
   with `MODEL=<path>/real1/gesture_model.h`. See `tools/RECORDING.md`.
+- MPLAB X builds use `gesture_model.h`, which only includes another header: copy the trained file here (e.g.
+  `firmware/models/real1_model.h`) and change its `#include "synthetic_bootstrap_model.h"` line to that file name.
 <!-- [END AI-GENERATED] -->

@@ -3,7 +3,8 @@
  * @file main_record.c
  * @brief Recording firmware: streams raw MPU6050 windows to the PC (tools/recorder.py) over UART1.
  *
- * UNVERIFIED: not compiled with XC16; register names from memory. Implements SPEC 3.7 G3.
+ * Compiled with XC16 v2.10 (0 warnings, record.hex and bringup.hex) on 2026-12-03; not yet run on the bench with the
+ * MPU6050. Implements SPEC 3.7 G3.
  * WORKING ASSUMPTION: open_questions Q1 (C2), Q2 (trigger C1b), Q3 (keep C1.6), not decided.
  * Build with -DGESTURE_BRINGUP_SAMPLES=1 for bringup.hex (continuous SAMPLES stream, no classifier).
  * The model header may be synthetic-trained; the recorder ignores the on-device result.

@@ -3,7 +3,8 @@
 #   make -C firmware/build record.hex MODEL=/path/to/gesture_model.h
 #   make -C firmware/build bringup.hex MODEL=/path/to/gesture_model.h
 #   make -C firmware/build check            (host syntax check, no XC16 needed)
-# UNVERIFIED: not run with XC16. Every xc16 flag below is from memory; see firmware/hal/pic24/README.md.
+# Built with XC16 v2.10 on 2026-12-03: record.hex and bringup.hex, 0 warnings (not bench-run yet). Pass the model header
+# itself as MODEL (e.g. ../models/synthetic_bootstrap_model.h): models/gesture_model.h only includes another file.
 
 XC16   ?= /Applications/microchip/xc16/v2.10/bin
 CC16   := $(XC16)/xc16-gcc
