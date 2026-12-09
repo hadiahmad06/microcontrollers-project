@@ -156,3 +156,8 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "also the test mdoe 5 should also use bluetooth with all 6 axises."
 - Context: mode 5 UART1 / HC-06 output.
 - Supersedes: none
+
+## 2026-12-08: Gyro in the gesture pipeline, gravity-aligned frame (overrule C0)
+- Statement: "continue. but after the proposal just continue fully. dont wait for the team. im superseding the decision"
+- Context: adopts proposal `docs/agent/hadi/proposals/C8_gravity_frame.md` (C8-D1 yes): gyro on in modes 0 and 4, windows re-expressed in an up / forward / left frame fixed at the trigger, heading ignored. Earlier the same day: "i want gestures to be agnostic to the xy plane (ground plane) without necessarily being agnostic to the yz or xz planes" and "a circle on the xy plane should be different from a circle on the xz plane". Options C8-D2..D4 were not chosen by Hadi; the agent's recommendations are working assumptions.
+- Supersedes: none (overrules "gyro in standby" of CONTRACTS.md C0, 2026-12-02)

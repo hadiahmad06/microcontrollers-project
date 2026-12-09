@@ -15,8 +15,11 @@
    `APP_MODE 0`, build, flash. Score a model on new recordings with `tools/evaluate_model.py`.
 
 What does NOT feed training: the text streams of APP_MODE 2, 3 and 5 (`x,y,z` / `ax,ay,az,gx,gy,gz`). They are bench
-views. The model is accelerometer-only (150 x 3 windows, 60 features, C3/C4); using the gyroscope for training would be
-a contract change for the team (C0, C1, C3, C4), not a tool change.
+views. Since 2026-12-08 (CONTRACTS C8) the wand uses the gyro to rotate every sample into a gravity-aligned frame
+before it is streamed: the windows hold {forward, left, up} acceleration in the x, y, z columns (150 x 3, 60 features,
+C3/C4 unchanged). The direction you face does not matter; up/down and along/across the tip do. **Hold the wand still
+for about 1 s after power-on** (gyro calibration; no window is cut before it ends). Do not mix recordings made before
+2026-12-08 (wand frame) with new ones.
 
 WORKING ASSUMPTION: open_questions Q1 (C2 as proposed), not decided. Needs the C2 firmware streaming build.
 Python 3 and numpy only; pyserial is optional (a POSIX fallback is built in, Linux/macOS).

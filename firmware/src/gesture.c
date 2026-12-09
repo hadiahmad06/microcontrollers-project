@@ -21,6 +21,12 @@
  * sent in SAMPLES chunks of 16 rows (only while gesture_stream_raw(true) is on), no trigger, capture or
  * classification; the two chunk buffers are the first 32 rows of the (otherwise unused) capture buffer.
  *
+ * Gravity-aligned frame (decision 2026-12-08, CONTRACTS C8): the MPU6050 runs accel + gyro; every sample goes through
+ * imu_fusion and frame, and the trigger, capture, features and the C2 stream all see {F, L, U} accel (frame.h) in the
+ * old {X, Y, Z} slots. The double tap still sees the raw wand-frame accel. Samples during the gyro calibration
+ * (IMU_CAL_SKIP + IMU_CAL_N = 84 samples, ~0.85 s after gesture_init: hold the wand still) reach only the tap detector.
+ * Build option -DGESTURE_NO_FRAME=1: the old accel-only wand-frame path (host test suites that script raw samples).
+ *
  * C99, fixed-width types, no float, no malloc, no blocking.
  */
 #include <stdbool.h>
@@ -39,6 +45,10 @@
 #include "knn.h"
 #include "classify.h"
 #include "c2_stream.h"
+#ifndef GESTURE_NO_FRAME
+#include "imu_fusion.h"
+#include "frame.h"
+#endif
 
 #define GESTURE_BACKSTOP_MS 50u    /* drain at least this often: the MPU6050 has no watermark interrupt (C1.4) */
 #define GESTURE_HELLO_MS    2000u  /* HELLO beacon period while streaming (C2) */
@@ -64,6 +74,10 @@ static uint16_t          last_hello_ms;     /* port_millis at the last HELLO sta
 static c2_tx_t           tx;                /* C2 sender (module state) */
 static tap_t             tap;               /* software double-tap detector (C5 Events) */
 static char              txt[GESTURE_BOOT_LEN + 1u]; /* ASCII line in flight (boot line, bring-up OVR line) */
+#ifndef GESTURE_NO_FRAME
+static imu_t             imu;               /* gyro-stabilised gravity (C8) */
+static frame_t           frm;               /* gravity-aligned frame (C8) */
+#endif
 #ifndef GESTURE_BRINGUP_SAMPLES
 static trigger_t         trg;               /* motion trigger (module state) */
 static int8_t            x8_last[KNN_DIM];  /* x8 of the last classified window (C1.12) */
@@ -162,16 +176,17 @@ static void handle_overrun(void)
 }
 
 /**
- * Drain callback, one wand-frame sample (glue.c spike on_sample): overrun first, then the tap detector, trigger,
- * capture, release of an ignored trigger (C1b F-11), the per-window event latch reset when a window opens, and
- * a double tap into the event masks (spec section 6: the window latch when, after this sample's capture_push,
- * a window is CAPTURING or READY).
+ * One sample (glue.c spike on_sample): overrun first, then the tap detector, trigger, capture, release of an
+ * ignored trigger (C1b F-11), the per-window event latch reset when a window opens, and a double tap into the event
+ * masks (spec section 6: the window latch when, after this sample's capture_push, a window is CAPTURING or READY).
  *
- * @param s   sample X, Y, Z
+ * @param s   sample for the pipeline ({F, L, U}, or wand X, Y, Z with GESTURE_NO_FRAME); NULL while the gyro
+ *            calibrates: then only the overrun and the tap detector are handled
+ * @param raw wand-frame accel for the tap detector
  * @param ctx drain_ctx_t of the current drain
  * @return None.
  */
-static void on_sample(const int16_t s[3], void *ctx)
+static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
 {
     drain_ctx_t *d = (drain_ctx_t *)ctx;
     bool t;
@@ -182,7 +197,13 @@ static void on_sample(const int16_t s[3], void *ctx)
         d->handled = true;               /* the first delivered sample is the first one after the gap */
         handle_overrun();
     }
-    dtap = tap_feed(&tap, s);
+    dtap = tap_feed(&tap, raw);
+    if (dtap) {
+        events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
+    }
+    if (s == NULL) {
+        return;
+    }
     t = trigger_feed(&trg, s);
     opened = capture_push(s, t);
     if (opened) {
@@ -193,7 +214,6 @@ static void on_sample(const int16_t s[3], void *ctx)
         trigger_release(&trg);
     }
     if (dtap) {
-        events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
         st = capture_state();
         if ((st == CAPTURE_CAPTURING) || (st == CAPTURE_READY)) {
             win_events = (uint8_t)(win_events | GESTURE_EVT_DOUBLE_TAP);   /* C1.11: the window stays valid */
@@ -213,14 +233,15 @@ static int16_t (*chunk_buf(uint8_t i))[3]
 }
 
 /**
- * Bring-up drain callback: feed the tap detector, append the sample to the current chunk; when it is full switch
+ * Bring-up sample: feed the tap detector, append the sample to the current chunk; when it is full switch
  * to the other buffer. If both buffers are busy the row is dropped and counted as an overrun once per drain.
  *
- * @param s   sample X, Y, Z
+ * @param s   sample for the stream ({F, L, U}, or wand X, Y, Z with GESTURE_NO_FRAME); NULL while the gyro calibrates
+ * @param raw wand-frame accel for the tap detector
  * @param ctx drain_ctx_t of the current drain
  * @return None.
  */
-static void on_sample(const int16_t s[3], void *ctx)
+static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
 {
     drain_ctx_t *d = (drain_ctx_t *)ctx;
     int16_t (*row)[3];
@@ -229,10 +250,10 @@ static void on_sample(const int16_t s[3], void *ctx)
         bu_ovr_total++;
         bu_ovr_pend = 1u;
     }
-    if (tap_feed(&tap, s)) {             /* spec section 6: the tap detector sees every sample in both builds */
+    if (tap_feed(&tap, raw)) {           /* spec section 6: the tap detector sees every sample in both builds */
         events = (uint8_t)(events | GESTURE_EVT_DOUBLE_TAP);
     }
-    if ((fl & F_STREAM) == 0u) {
+    if ((s == NULL) || ((fl & F_STREAM) == 0u)) {
         return;
     }
     if ((bu_full & (uint8_t)(1u << bu_cur)) != 0u) {
@@ -282,6 +303,41 @@ static void format_ovr_line(uint16_t n)
 }
 #endif
 
+#ifdef GESTURE_NO_FRAME
+/**
+ * mpu6050_drain callback (accel-only build): the wand-frame sample feeds both the pipeline and the tap detector.
+ *
+ * @param s   sample X, Y, Z
+ * @param ctx drain_ctx_t of the current drain
+ * @return None.
+ */
+static void on_sample(const int16_t s[3], void *ctx)
+{
+    process(s, s, ctx);
+}
+#else
+/**
+ * mpu6050_drain_imu callback (C8): fusion, then the gravity-aligned frame; the {F, L, U} sample feeds the pipeline,
+ * the raw accel the tap detector. While the fusion calibrates the gyro bias only the tap detector runs.
+ *
+ * @param a   accel, wand frame, counts (512/g)
+ * @param g   raw gyro, wand frame, counts (32.8 per deg/s)
+ * @param ctx drain_ctx_t of the current drain
+ * @return None.
+ */
+static void on_imu(const int16_t a[3], const int16_t g[3], void *ctx)
+{
+    imu_out_t io;
+    int16_t s[3];
+    if (imu_feed(&imu, a, g, &io)) {
+        frame_feed(&frm, &imu, &io, a, g, s);
+        process(s, a, ctx);
+    } else {
+        process(NULL, a, ctx);
+    }
+}
+#endif
+
 /**
  * Drain the FIFO once through the driver and handle a pending overrun even if no sample was delivered.
  *
@@ -297,7 +353,11 @@ static void drain_once(void)
 #ifdef GESTURE_BRINGUP_SAMPLES
     d.lost = false;
 #endif
+#ifdef GESTURE_NO_FRAME
     n = mpu6050_drain(on_sample, &d, &d.ovr, &more);
+#else
+    n = mpu6050_drain_imu(on_imu, &d, &d.ovr, &more);
+#endif
     if (((n < 0) || (d.ovr != 0u)) && !d.handled) {
         /* overrun reported with no sample delivered, or a bus error: treat as a gap in the stream */
 #ifndef GESTURE_BRINGUP_SAMPLES
@@ -389,7 +449,13 @@ int8_t gesture_init(uint8_t odr_hz, uint8_t range_g)
 #else
     bu_fill = 0u; bu_cur = 0u; bu_full = 0u; bu_send = 0u; bu_sending = 0u; bu_ovr_pend = 0u; bu_ovr_total = 0u;
 #endif
+#ifdef GESTURE_NO_FRAME
     r = mpu6050_init(&board_axes);
+#else
+    imu_init(&imu);                     /* gyro bias is measured over the next ~0.85 s: hold the wand still */
+    frame_init(&frm);
+    r = mpu6050_init_imu(&board_axes);
+#endif
     if (r != MPU6050_OK) {
         return -2;                      /* MPU6050_ERR_SENSOR and MPU6050_ERR_BUS both: sensor not usable (gap 1) */
     }

@@ -8,6 +8,10 @@
 # gesture_port.h: firmware/src/gesture_port.h (merged); the test-local copy was removed.
 ROOT := ../../..
 include $(ROOT)/firmware/test/common.mk
+# The scenarios script raw accel samples: test the accel-only path (gesture.c -DGESTURE_NO_FRAME, C8). The frame
+# path is tested in firmware/test/frame (bit-exact) and compiled there with -fsyntax-only.
+HOST_CFLAGS += -DGESTURE_NO_FRAME=1
+AVR_CFLAGS += -DGESTURE_NO_FRAME=1
 MODEL_SEED ?= 48
 RT_ARGS ?=
 MODS := mpu6050 tap capture trigger features mlp knn classify c2_stream gesture

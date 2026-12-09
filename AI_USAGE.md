@@ -742,3 +742,8 @@ which person.
 | tools/bt_rfcomm.swift | `Reader` (RFCOMM delegate), `fail`, main | Opens a direct RFCOMM link to the paired HC-06 (SPP channel from SDP, else 1) and copies the stream to stdout, for Macs that create no /dev/cu port | 2026-12-03 | agent |
 | tools/tests/test_stream.py | `test_v1_marks_plan_no_pause_pipe`, `test_v1_atomic_rewrite_every_16_chunks`, `test_v1_f2_no_marks_before_hello_or_during_stall`, `test_v3_marks_out_through_cut_matches_oracle` (fixes) | Close the recorder's stdin safely before communicate() (Python 3.12); avoid the S.npz / s.npz name clash on macOS | 2026-12-03 | agent |
 | tools/train.py, tools/synth_dataset.py | `CLASS_NAMES` (change) | Class names now come from gesture_labels.LABELS instead of a hand copy | 2026-12-03 | agent |
+| firmware/src/frame.c | frame_init, frame_feed (+ static unitize, tip_target, set_from_tip, clamp_range, abs32) | gravity-aligned, heading-free {F, L, U} gesture frame (C8) | 2026-12-08 | agent |
+| firmware/src/gesture.c | process, on_sample, on_imu (changed: drain_once, gesture_init) | gesture pipeline on accel + gyro through imu_fusion and frame (C8); -DGESTURE_NO_FRAME keeps the old path | 2026-12-08 | agent |
+| tools/frame_ref.py | FrameRef, cdiv, c32, _unitize, _tip_target, _cross_q14, _dot | bit-exact Python twin of frame.c | 2026-12-08 | agent |
+| firmware/test/frame/gen_vectors.py | rot, simulate, run, physical, random_seqs, emit, main (+ helpers) | wand simulator, physical checks, C vectors for frame.c | 2026-12-08 | agent |
+| firmware/test/frame/test_frame.c | main | bit-exact C vs Python check of frame.c with imu_fusion.c | 2026-12-08 | agent |

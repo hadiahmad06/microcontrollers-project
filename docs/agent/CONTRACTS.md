@@ -29,8 +29,11 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
 ---
 
 ## C0. Operating point (locked for v1)
-- MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits
-  (C1.1); window **150 samples (1.5 s)**; segment = 15 samples.
+- MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, plus the **gyro at ±1000 °/s** (accel + gyro
+  FIFO, 12-byte records) feeding the gravity-aligned frame of C8; samples reduced to 12 bits (C1.1); window
+  **150 samples (1.5 s)**; segment = 15 samples.
+  - Decided: 2026-12-08 by Hadi (overrule, gyro in the gesture pipeline). Not contested.
+  - Previously: "MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits (C1.1); window **150 samples (1.5 s)**; segment = 15 samples." (2026-12-02, Hadi). Overruled 2026-12-08 by Hadi.
   - Decided: 2026-12-02 by Hadi (overrule). Not contested.
   - Previously: "LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
 - Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six
@@ -56,6 +59,8 @@ Source: `proposals/C1_capture_buffer.md`. Decided: 2026-11-14 by Hadi. Not conte
    + sign) in `board_axes.h`. Wand frame: **X out of the tip, Y to the left, Z up** (board face-up, held like a TV
    remote), right-handed. A resting axis pointing up reads **+1 g**. Everything downstream, including the UART
    stream, is in wand frame. Verified by the tilt test of C1 §3.3 (BENCH C-8).
+   **Since 2026-12-08 (C8):** the window, the trigger, the features and the UART stream hold the **{F, L, U}**
+   gravity-aligned frame of C8 in the X, Y, Z slots, not the wand frame. The tap detector keeps the wand frame.
 4. **FIFO mode.** MPU6050 1024-byte FIFO with accelerometer data only (6 B per sample, about 170 samples = 1.7 s).
    The MPU6050 has no watermark interrupt, so the **main loop drains at least every 50 ms** (about 5 samples), and
    also at once when INT0 fires (MPU6050 INT = FIFO overflow pulse) or the last drain stopped at its bound.
@@ -338,6 +343,26 @@ Source: `proposals/C7_budget.md`. Decided: 2026-11-14 by Hadi. Not contested.
   (C2 pending), I2C 32, app globals 96, bulb/IR 32, C runtime 64 (UNVERIFIED), stack 512 = **3660 B (44.7 %)**.
 
 ---
+
+## C8. Gravity-aligned gesture frame (WP1 → WP3)
+Decided: 2026-12-08 by Hadi ("im superseding the decision", adopting the gyro + gravity-aligned frame). Not contested.
+Implementation: `firmware/src/frame.{h,c}`, bit-exact Python twin `tools/frame_ref.py`, suite `firmware/test/frame`.
+- **Goal:** the compass direction the user faces does not matter; vertical vs horizontal motion and along vs across
+  the tip do (a flat circle differs from an upright one, a thrust from a line), and grip roll does not matter.
+- **Frame, per sample** (Q14 unit vectors in wand frame): **U** = unit of imu_fusion's gyro-stabilised gravity;
+  **F** = forward, turned by the gyro like gravity (`F += F × d`) so it stays fixed in the room while the wand moves,
+  and pulled 1/8 per sample toward the tip direction projected on the ground while the wand is still (every
+  bias-removed gyro axis < 20 °/s and every `lin` axis < 0.2 g); then made perpendicular to U and unit again;
+  **L** = U × F. Output `{a·F, a·L, a·U}` clamped to [-2048, 2047], in the old {X, Y, Z} slots (level wand = old data).
+  Tip near vertical (projection < 0.25): no pull; to start, F = (wand Y projected) × U.
+- **Gyro calibration:** imu_fusion measures the gyro bias over samples 20..83 after `gesture_init` (hold the wand
+  still ~0.85 s after power-on). Until then samples reach only the tap detector (no trigger, no window).
+- **Known limit:** imu_fusion pulls gravity 1/64 per sample toward the accelerometer, so a sustained push tilts U by up
+  to about 0.15 g during a gesture. Consistent between recording and inference, so the model learns it.
+- **Build option:** `-DGESTURE_NO_FRAME=1` keeps the old accel-only wand-frame path (used by the host gesture suite).
+- **Training data:** recordings made before 2026-12-08 are wand frame; do not mix them with new recordings.
+- Option choices (agent's, 2026-12-08; Hadi said not to wait): rotate on the wand (C2 stream format unchanged,
+  3 axes), no gyro rates as model inputs (C3, C4 unchanged), gyro bias at power-on only.
 
 ## API: public library functions (`gesture.h`)
 Decided: 2026-11-14 by Hadi (B11, C4 D6, C5 D2b/D6). Not contested. Eight functions:
