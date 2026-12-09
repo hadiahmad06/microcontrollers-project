@@ -1,7 +1,7 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file imu_fusion.h
- * @brief Integer complementary filter for bench test mode 5 (ticket IMU-1, docs/agent/hadi/briefs/MODE5_spec.md 2).
+ * @brief Integer complementary filter (ticket IMU-1, docs/agent/hadi/briefs/MODE5_spec.md 2); feeds the gesture frame (C8).
  *
  * Feeds 100 Hz accel (512 counts/g) + gyro (32.8 counts per deg/s) samples in wand frame and returns:
  *  - grav: a gravity estimate rotated by the gyro and slowly pulled toward the accelerometer, so shaking the board

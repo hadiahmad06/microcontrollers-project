@@ -36,9 +36,10 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
   - Previously: "MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits (C1.1); window **150 samples (1.5 s)**; segment = 15 samples." (2026-12-02, Hadi). Overruled 2026-12-08 by Hadi.
   - Decided: 2026-12-02 by Hadi (overrule). Not contested.
   - Previously: "LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
-- Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six
-  axes over Bluetooth. The gesture pipeline (modes 0 and 4) keeps the operating point above.
-  - Decided: 2026-12-02 by Hadi. Not contested.
+- App modes (`firmware/app/main.c`): **0 RUN**, **1 RECORD**, **2 FRAME VIEW** (live {F, L, U} view of C8). The bench
+  test modes (LED test, raw accel, level, 6-axis view) were removed.
+  - Decided: 2026-12-08 by Hadi. Not contested.
+  - Previously: "Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six axes over Bluetooth. The gesture pipeline (modes 0 and 4) keeps the operating point above." (2026-12-02, Hadi). Overruled 2026-12-08 by Hadi.
 - MCU PIC24FJ64GA002 at **FCY = 16 MHz** (FRC + PLL assumed; BENCH C-5). Every cycle and ms figure uses 16 MIPS.
 - Revisit only through §5B, and only if bench tests show missed taps (C5 Events, software tap) or ±4 g clipping.
 - Decided: 2026-11-14 by Hadi (B8). Not contested.

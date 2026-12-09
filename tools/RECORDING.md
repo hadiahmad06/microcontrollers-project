@@ -2,8 +2,8 @@
 # Recording gesture data with a real wand
 
 ## 0. The whole process at a glance (2026-12-03)
-1. **Flash the recording firmware.** In MPLAB X set `APP_MODE 4` in `firmware/app/main.c` (same behaviour as
-   `firmware/app/main_record.c`, plus the on-device icon) and Make and Program. Command-line alternative:
+1. **Flash the recording firmware.** In MPLAB X set `APP_MODE 1` (RECORD) in `firmware/app/main.c` (same behaviour
+   as `firmware/app/main_record.c`, plus the on-device icon) and Make and Program. Command-line alternative:
    `make -C firmware/build record.hex MODEL=../models/synthetic_bootstrap_model.h`. The model in the recording
    firmware does not matter: the recorder keeps the raw windows and YOUR label.
 2. **Link.** Over the HC-06: `tools/bt.sh pair` once, then record with `tools/bt.sh record <recorder args>` (it runs
@@ -14,8 +14,8 @@
 5. **Use the model:** point `firmware/models/gesture_model.h` at the new header (see `firmware/models/README.md`), set
    `APP_MODE 0`, build, flash. Score a model on new recordings with `tools/evaluate_model.py`.
 
-What does NOT feed training: the text streams of APP_MODE 2, 3 and 5 (`x,y,z` / `ax,ay,az,gx,gy,gz`). They are bench
-views. Since 2026-12-08 (CONTRACTS C8) the wand uses the gyro to rotate every sample into a gravity-aligned frame
+What does NOT feed training: the `f,l,u` text stream of APP_MODE 2 (FRAME VIEW). Use it to look at a gesture's shape
+before recording. Since 2026-12-08 (CONTRACTS C8) the wand uses the gyro to rotate every sample into a gravity-aligned frame
 before it is streamed: the windows hold {forward, left, up} acceleration in the x, y, z columns (150 x 3, 60 features,
 C3/C4 unchanged). The direction you face does not matter; up/down and along/across the tip do. **Hold the wand still
 for about 1 s after power-on** (gyro calibration; no window is cut before it ends). Do not mix recordings made before

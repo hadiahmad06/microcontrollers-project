@@ -161,3 +161,8 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "continue. but after the proposal just continue fully. dont wait for the team. im superseding the decision"
 - Context: adopts proposal `docs/agent/hadi/proposals/C8_gravity_frame.md` (C8-D1 yes): gyro on in modes 0 and 4, windows re-expressed in an up / forward / left frame fixed at the trigger, heading ignored. Earlier the same day: "i want gestures to be agnostic to the xy plane (ground plane) without necessarily being agnostic to the yz or xz planes" and "a circle on the xy plane should be different from a circle on the xz plane". Options C8-D2..D4 were not chosen by Hadi; the agent's recommendations are working assumptions.
 - Supersedes: none (overrules "gyro in standby" of CONTRACTS.md C0, 2026-12-02)
+
+## 2026-12-08: App modes reduced to RUN, RECORD, FRAME VIEW
+- Statement: "can you change the app_modes so they are more relevant. we dont need to test things separately anymore since everything is working"
+- Context: firmware/app/main.c modes are now 0 RUN, 1 RECORD (was 4), 2 FRAME VIEW (live view of the C8 frame, new). LED test, raw accel, level and 6-axis modes (1, 2, 3, 5) removed. Mode list chosen by the agent.
+- Supersedes: "Test mode 5 uses the gyroscope" and "Test mode 5 streams all six axes over Bluetooth" (2026-12-02)

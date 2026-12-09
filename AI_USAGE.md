@@ -747,3 +747,4 @@ which person.
 | tools/frame_ref.py | FrameRef, cdiv, c32, _unitize, _tip_target, _cross_q14, _dot | bit-exact Python twin of frame.c | 2026-12-08 | agent |
 | firmware/test/frame/gen_vectors.py | rot, simulate, run, physical, random_seqs, emit, main (+ helpers) | wand simulator, physical checks, C vectors for frame.c | 2026-12-08 | agent |
 | firmware/test/frame/test_frame.c | main | bit-exact C vs Python check of frame.c with imu_fusion.c | 2026-12-08 | agent |
+| firmware/app/main.c | main, run_gestures, run_view, view_restart, view_draw, dot_draw, inner_clamp, px_add, draw_hold_still, on_imu, sensor_service, sensor_start, fmt_i16 | modes 0 RUN, 1 RECORD, 2 FRAME VIEW (rewrite 2026-12-08; old bench modes removed) | 2026-12-08 | agent |
