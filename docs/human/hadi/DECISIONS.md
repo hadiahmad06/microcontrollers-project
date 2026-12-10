@@ -166,3 +166,8 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "can you change the app_modes so they are more relevant. we dont need to test things separately anymore since everything is working"
 - Context: firmware/app/main.c modes are now 0 RUN, 1 RECORD (was 4), 2 FRAME VIEW (live view of the C8 frame, new). LED test, raw accel, level and 6-axis modes (1, 2, 3, 5) removed. Mode list chosen by the agent.
 - Supersedes: "Test mode 5 uses the gyroscope" and "Test mode 5 streams all six axes over Bluetooth" (2026-12-02)
+
+## 2026-12-10: Twist gate instead of a 4th gyro axis
+- Statement: "Twist gate" (answered to: "the twist gate (no re-recording), or the full 4th gyro axis (re-record everything)?")
+- Context: noise windows showed up as twist on the bench. The firmware now accepts twist only with >= 40 deg of roll about the tip during the window (CONTRACTS C8); the model and recordings are unchanged.
+- Supersedes: none

@@ -25,6 +25,9 @@
  * imu_fusion and frame, and the trigger, capture, features and the C2 stream all see {F, L, U} accel (frame.h) in the
  * old {X, Y, Z} slots. The double tap still sees the raw wand-frame accel. Samples during the gyro calibration
  * (IMU_CAL_SKIP + IMU_CAL_N = 84 samples, ~0.85 s after gesture_init: hold the wand still) reach only the tap detector.
+ * Twist gate (2026-12-10): the gyro rate about the tip (wand X) is summed over each window; a window the model calls
+ * TWIST is only accepted if the roll angle swept (highest minus lowest running angle) reaches GESTURE_TWIST_MIN_Q15
+ * (40 deg). Otherwise the model's best other class is used. Stops noise and bumps from showing as twist.
  * Build option -DGESTURE_NO_FRAME=1: the old accel-only wand-frame path (host test suites that script raw samples).
  *
  * C99, fixed-width types, no float, no malloc, no blocking.
@@ -54,6 +57,9 @@
 #define GESTURE_HELLO_MS    2000u  /* HELLO beacon period while streaming (C2) */
 #define GESTURE_BOOT_LEN    25u    /* "GM_MODEL_HASH=0x" + 8 hex digits + '\n' */
 #define GESTURE_CHUNK_ROWS  16u    /* rows per SAMPLES frame (bring-up) */
+#ifndef GESTURE_TWIST_MIN_Q15
+#define GESTURE_TWIST_MIN_Q15 22872 /* twist gate: 40 deg of roll about the tip, Q15 rad (0.698 x 32768) */
+#endif
 
 /* Flag bits in fl. */
 #define F_INIT      0x01u  /* gesture_init succeeded */
@@ -77,6 +83,12 @@ static char              txt[GESTURE_BOOT_LEN + 1u]; /* ASCII line in flight (bo
 #ifndef GESTURE_NO_FRAME
 static imu_t             imu;               /* gyro-stabilised gravity (C8) */
 static frame_t           frm;               /* gravity-aligned frame (C8) */
+static int16_t           roll_d;            /* this sample's roll about the tip, Q15 rad (twist gate) */
+#ifndef GESTURE_BRINGUP_SAMPLES
+static int32_t           roll_cum;          /* running roll angle since the window opened, Q15 rad */
+static int32_t           roll_lo;           /* lowest running roll angle in the window */
+static int32_t           roll_hi;           /* highest running roll angle in the window */
+#endif
 #endif
 #ifndef GESTURE_BRINGUP_SAMPLES
 static trigger_t         trg;               /* motion trigger (module state) */
@@ -205,8 +217,20 @@ static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
         return;
     }
     t = trigger_feed(&trg, s);
+#ifndef GESTURE_NO_FRAME
+    if (capture_state() == CAPTURE_CAPTURING) {   /* twist gate: this sample belongs to the open window */
+        roll_cum += (int32_t)roll_d;
+        if (roll_cum < roll_lo) { roll_lo = roll_cum; }
+        if (roll_cum > roll_hi) { roll_hi = roll_cum; }
+    }
+#endif
     opened = capture_push(s, t);
     if (opened) {
+#ifndef GESTURE_NO_FRAME
+        roll_cum = 0;                    /* twist gate: the angle counts from the trigger sample */
+        roll_lo = 0;
+        roll_hi = 0;
+#endif
         win_events = 0u;
         fl = (uint8_t)(fl & (uint8_t)~F_CLASSIFED);
     }
@@ -330,6 +354,8 @@ static void on_imu(const int16_t a[3], const int16_t g[3], void *ctx)
     imu_out_t io;
     int16_t s[3];
     if (imu_feed(&imu, a, g, &io)) {
+        int32_t wc = (int32_t)g[0] - (int32_t)imu.bias[0];
+        roll_d = (int16_t)((wc * 1429) / 8192);   /* imu_fusion step 2: |wc| <= 65535 -> |roll_d| <= 11431 */
         frame_feed(&frm, &imu, &io, a, g, s);
         process(s, a, ctx);
     } else {
@@ -537,6 +563,20 @@ int8_t gesture_classify(uint8_t *confidence)
     mlp_model_info(&info);
     features_extract(capture_buffer(), feat);
     top1 = mlp_forward(feat, x8_last, logits, &margin);
+#ifndef GESTURE_NO_FRAME
+    if ((top1 == (uint8_t)GESTURE_TWIST) && ((roll_hi - roll_lo) < (int32_t)GESTURE_TWIST_MIN_Q15)) {
+        /* twist gate: not enough roll about the tip. Push twist to the bottom and take the best other class. */
+        uint8_t c;
+        int32_t lo = logits[0];
+        for (c = 1u; c < (uint8_t)MLP_N_CLASSES; c++) {
+            if ((c != (uint8_t)GESTURE_TWIST) && (logits[c] < lo)) {
+                lo = logits[c];
+            }
+        }
+        logits[GESTURE_TWIST] = lo;
+        top1 = mlp_top2(logits, &margin);
+    }
+#endif
     fl = (uint8_t)(fl | F_X8 | F_CLASSIFED);
     have = knn_query(x8_last, &kr);
     id = classify_decide(top1, margin, info.conf_shift, have ? &kr : NULL, min_conf, &conf);

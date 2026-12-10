@@ -361,6 +361,11 @@ Implementation: `firmware/src/frame.{h,c}`, bit-exact Python twin `tools/frame_r
 - **Known limit:** imu_fusion pulls gravity 1/64 per sample toward the accelerometer, so a sustained push tilts U by up
   to about 0.15 g during a gesture. Consistent between recording and inference, so the model learns it.
 - **Build option:** `-DGESTURE_NO_FRAME=1` keeps the old accel-only wand-frame path (used by the host gesture suite).
+- **Twist gate:** `gesture.c` sums the gyro rate about the tip (wand X, bias removed) over each window from the trigger
+  sample on. If the MLP's top class is TWIST and the swept roll angle (highest minus lowest running angle) is below
+  `GESTURE_TWIST_MIN_Q15` (40°), twist is dropped and the best other class goes to `classify_decide`. The gyro is not
+  a model input; recordings and the host tools (`evaluate_model.py`) do not apply the gate.
+  - Decided: 2026-12-10 by Hadi ("Twist gate", chosen over a 4th gyro axis in the window). Not contested.
 - **Training data:** recordings made before 2026-12-08 are wand frame; do not mix them with new recordings.
 - Option choices (agent's, 2026-12-08; Hadi said not to wait): rotate on the wand (C2 stream format unchanged,
   3 axes), no gyro rates as model inputs (C3, C4 unchanged), gyro bias at power-on only.

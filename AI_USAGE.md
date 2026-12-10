@@ -748,3 +748,6 @@ which person.
 | firmware/test/frame/gen_vectors.py | rot, simulate, run, physical, random_seqs, emit, main (+ helpers) | wand simulator, physical checks, C vectors for frame.c | 2026-12-08 | agent |
 | firmware/test/frame/test_frame.c | main | bit-exact C vs Python check of frame.c with imu_fusion.c | 2026-12-08 | agent |
 | firmware/app/main.c | main, run_gestures, run_view, view_restart, view_draw, dot_draw, inner_clamp, px_add, draw_hold_still, on_imu, sensor_service, sensor_start, fmt_i16 | modes 0 RUN, 1 RECORD, 2 FRAME VIEW (rewrite 2026-12-08; old bench modes removed) | 2026-12-08 | agent |
+| firmware/src/gesture.c | process, on_imu, gesture_classify (changed) | twist gate: roll angle about the tip per window, twist accepted only above 40 deg | 2026-12-10 | agent |
+| firmware/app/main.c | run_gestures (changed) | re-send the matrix picture every 200 ms so a glitched frame heals | 2026-12-10 | agent |
+| firmware/models/real0_model.h | (generated arrays) | first model trained on real recordings (tools/train.py, data s0m, 270 windows) | 2026-12-10 | agent |

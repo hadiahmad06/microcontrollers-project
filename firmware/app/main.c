@@ -59,6 +59,8 @@
 
 /** Milliseconds after start-up during which the "hold still" centre is shown (gyro calibration takes ~0.85 s). */
 #define CAL_SHOW_MS 1000U
+/** RUN / RECORD: re-send the matrix picture this often (ms). */
+#define REFRESH_MS 200U
 
 /** WS2812 wire bytes for one frame (display_render output). */
 static uint8_t s_wire[DISPLAY_BYTES];
@@ -106,11 +108,13 @@ static void draw_hold_still(void)
 /**
  * RUN and RECORD: start the library (100 Hz, +-4 g: must match the model), show "hold still" for CAL_SHOW_MS, then
  * show the icon of every classified window. Blinks 2 (no sensor) or 3 (config differs from the model) on failure.
+ * The matrix is re-sent every REFRESH_MS, so a frame corrupted on the wire (marginal LED supply) heals itself.
  * @param stream true = RECORD (raw C2 stream on; the icon is skipped rather than block the stream)
  */
 static void run_gestures(bool stream)
 {
     uint16_t t0;
+    uint16_t refresh_ms;
     bool cal_shown = true;
     int8_t rc = gesture_init(100U, 4U);
     if (rc == -2) {
@@ -126,6 +130,7 @@ static void run_gestures(bool stream)
         /* wait for the WS2812 gap (<= 2 ms) */
     }
     t0 = board_millis();
+    refresh_ms = t0;
     for (;;) {
         if (gesture_poll()) {
             int8_t id = gesture_classify(NULL);   /* in RECORD this also queues the window's frame */
@@ -144,6 +149,11 @@ static void run_gestures(bool stream)
             display_clear();               /* calibration over: blank the matrix */
             if (show_frame()) {
                 cal_shown = false;
+            }
+        }
+        if ((uint16_t)(board_millis() - refresh_ms) >= REFRESH_MS) {
+            if (show_frame()) {            /* same picture again: repairs a glitched frame within REFRESH_MS */
+                refresh_ms = board_millis();
             }
         }
     }
