@@ -148,6 +148,23 @@ def delivered(stream, gaps):
     return [stream[i] for i in keep], keep
 
 
+# Spec (C1.3, 2026-12-10): window rows have WIN_AXES = 4 values {F, L, U, W}. This suite builds gesture.c with
+# -DGESTURE_NO_FRAME, where on_sample builds the row {x, y, z, 0} (the W gyro value is 0). trigger_ref and the fake
+# sensor deliver 3-axis samples, so the expected 4-axis rows are the 3-axis rows with W = 0 appended.
+WIN_AXES = 4
+
+
+def widen_wins(wins):
+    """Append W = 0 to every row of [(t, rows)] (the NO_FRAME build's row layout).
+
+    Args:
+        wins: list of (t, rows) as returned by trigger_ref.cut_windows (rows of 3 ints).
+    Returns:
+        list of (t, rows) with rows of WIN_AXES ints.
+    """
+    return [(t, [tuple(r) + (0,) * (WIN_AXES - len(r)) for r in rows]) for t, rows in wins]
+
+
 def ref_windows_sched(cx):
     """Like ref_windows but with the gesture_set_trigger() schedule of the scenario (marks["sched"], steps of the
     TRIG ops; they sit in quiet stretches, so FIFO lag around the boundary does not matter). Same loop as
@@ -170,7 +187,7 @@ def ref_windows_sched(cx):
         if trig_at >= 0 and i - trig_at >= 135:
             tr.release()
             trig_at = -1
-    return trigger_ref.cut_windows(deliv, trigs)
+    return widen_wins(trigger_ref.cut_windows(deliv, trigs))
 
 
 def window_events(cx, wins, ready_end=None):
@@ -310,9 +327,9 @@ class Ref:
 
 
 def ref_windows(deliv):
-    """Windows trigger_ref would cut from the delivered stream: [(t, rows)]."""
+    """Windows trigger_ref would cut from the delivered stream: [(t, rows)], rows widened to WIN_AXES (see widen_wins)."""
     trigs, _ = trigger_ref.run(deliv)
-    return trigger_ref.cut_windows(deliv, trigs)
+    return widen_wins(trigger_ref.cut_windows(deliv, trigs))
 
 
 def boot_line(o, ref, rep):
@@ -361,7 +378,7 @@ def hello_check(o, rep, ref, n=None):
     hs = o.typed(c2_proto.T_HELLO)
     if n is not None:
         rep.check("%s: HELLO count" % o.name, len(hs) == n, "got %d expected %d" % (len(hs), n))
-    ok = all(c2_proto.parse_hello(f.payload) == {"proto_ver": 1, "odr_hz": 100, "range_g": 4, "n_samples": 150, "pre_trig": 15,
+    ok = all(c2_proto.parse_hello(f.payload) == {"proto_ver": 2, "odr_hz": 100, "range_g": 4, "n_samples": 150, "pre_trig": 15,
                                                  "feature_ver": ref.m["GM_FEATURE_VERSION"], "model_hash": ref.hash}
              for _, f in hs)
     rep.check("%s: HELLO fields" % o.name, ok and bool(hs), "frames %d" % len(hs))
@@ -771,6 +788,8 @@ def chk_bring(sc, o, rep, ref):
     sf = [c2_proto.parse_samples(f.payload) for _, f in o.typed(c2_proto.T_SAMPLES)]
     rows = [r for s in sf for r in s["samples"]]
     nm = "bring-up %s" % o.name
+    # SAMPLES rows are WIN_AXES wide; the NO_FRAME build sends {x, y, z, 0} (see widen_wins)
+    deliv = [tuple(r) + (0,) * (WIN_AXES - len(r)) for r in cx["deliv"]]
     rep.check("%s: SAMPLES chunks numbered 0,1,2.. with n=16" % nm,
               bool(sf) and [s["chunk"] for s in sf] == list(range(len(sf))) and all(s["n"] == 16 for s in sf), str([s["chunk"] for s in sf][:8]))
     rep.check("%s: no WINDOW frame and poll never true" % nm, not o.typed(c2_proto.T_WINDOW) and not o.P, "")
@@ -778,10 +797,10 @@ def chk_bring(sc, o, rep, ref):
     if not o.G:
         n = len(cx["deliv"])
         rep.check("%s: every drained sample is sent, in order, in 16-row chunks" % nm,
-                  rows == cx["deliv"][:len(rows)] and len(rows) % 16 == 0 and len(rows) >= (n - 20) // 16 * 16,
+                  rows == deliv[:len(rows)] and len(rows) % 16 == 0 and len(rows) >= (n - 20) // 16 * 16,
                   "rows %d delivered %d" % (len(rows), n))
     else:
-        it = iter(cx["deliv"])
+        it = iter(deliv)
         rep.check("%s: sent rows are an in-order subsequence of the delivered samples, rows after the gap present" % nm,
                   all(any(r == s for s in it) for r in rows) and len(rows) >= 100, "rows %d" % len(rows))
         rep.check("%s: text line OVR 1 queued (ruling 3.7T-2: one FIFO overrun; the overflow drain delivers no rows, so no drain loses rows)" % nm,

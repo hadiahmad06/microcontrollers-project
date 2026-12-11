@@ -192,6 +192,7 @@ def main():
     ap.add_argument("--seed-sim", type=int, default=1)
     ap.add_argument("--nsim", type=int, default=3)
     ap.add_argument("--sim-timeout", type=int, default=900)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     ok = True
     first = True
@@ -204,8 +205,11 @@ def main():
             print(msg)
             ok = rok and ok
         first = False
-    good, _ = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed_sim, a.nsim, a.sim_timeout + 30, None)
-    ok = good and ok
+    if a.no_sim16:
+        print("SKIP sim16 half (--no-sim16)")
+    else:
+        good, _ = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed_sim, a.nsim, a.sim_timeout + 30, None)
+        ok = good and ok
     if ok:
         print("trigger suite PASS")
         return 0

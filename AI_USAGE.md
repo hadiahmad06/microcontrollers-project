@@ -751,3 +751,10 @@ which person.
 | firmware/src/gesture.c | process, on_imu, gesture_classify (changed) | twist gate: roll angle about the tip per window, twist accepted only above 40 deg | 2026-12-10 | agent |
 | firmware/app/main.c | run_gestures (changed) | re-send the matrix picture every 200 ms so a glitched frame heals | 2026-12-10 | agent |
 | firmware/models/real0_model.h | (generated arrays) | first model trained on real recordings (tools/train.py, data s0m, 270 windows) | 2026-12-10 | agent |
+| firmware/src/capture.c | ring_push, window_start, capture_push (changed) | window rows widened to WIN_AXES = 4 {F, L, U, W} | 2026-12-10 | agent |
+| firmware/src/c2_stream.c | c2_tx_start_hello, frame_byte (changed) | proto_ver 2, 4 values per row, LEN 1214 / 131 | 2026-12-10 | agent |
+| firmware/src/features.c | features_extract (changed) | 4 axes, 80 features, FEATURES_VERSION 2 | 2026-12-10 | agent |
+| firmware/src/gesture.c | process, on_sample, on_imu, gesture_classify (changed) | W = gyro tip rate / 16 as 4th window value; twist gate removed | 2026-12-10 | agent |
+| firmware/app/main.c | run_gestures (changed) | blank the matrix 2 s after an icon | 2026-12-10 | agent |
+| tools/features_ref.py, c2_proto.py, recorder.py, dataset_tool.py, cut_stream.py, fake_wand.py, synth_dataset.py, train.py, export_model.py | (several, changed) | 4-axis windows, 80 features, proto_ver 2; synthetic W channel | 2026-12-10 | agent |
+| firmware/models/synthetic_bootstrap_model.h | (generated arrays) | 80-feature synthetic placeholder model | 2026-12-10 | agent |

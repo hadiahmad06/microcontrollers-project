@@ -10,7 +10,7 @@ IMPL_SRC := $(IMPL_DIR)/mpu6050.c
 IMPL_HDR := $(wildcard $(IMPL_DIR)/*.h)
 TEST_SRC := test_mpu6050.c fake_mpu6050.c
 TEST_HDR := fake_mpu6050.h
-.PHONY: test clean FORCE
+.PHONY: test host clean FORCE
 test: build/test_mpu6050_host build/test_mpu6050_avr.elf
 	@echo "== host (32-bit int) =="
 	./build/test_mpu6050_host
@@ -18,6 +18,11 @@ test: build/test_mpu6050_host build/test_mpu6050_avr.elf
 	$(SIM16_RUN) build/test_mpu6050_avr.elf 120
 	@echo "mpu6050 suite PASS"
 # FORCE: IMPL_DIR may change between runs without any file getting newer.
+# host half only (no avr-gcc/simavr): `make host`
+host: build/test_mpu6050_host
+	./build/test_mpu6050_host
+	@echo "mpu6050 host PASS"
+
 build/test_mpu6050_host: $(TEST_SRC) $(TEST_HDR) $(IMPL_SRC) $(IMPL_HDR) $(SIM16_SRC) $(SIM16_DIR)/sim16.h FORCE
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ $(TEST_SRC) $(IMPL_SRC) $(SIM16_SRC)

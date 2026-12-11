@@ -6,7 +6,7 @@ measured on this data says nothing about the real wand. Replace by real recordin
 claiming a number anywhere.
 
 Dataset format (WP2 tools): one .npz with
-  windows  int16 [N,150,3]  samples in the C1 wand frame (X out of the tip, Y left, Z up),
+  windows  int16 [N,150,AXES]  samples in the C1 wand frame (X out of the tip, Y left, Z up),
                             12-bit range [-2048, 2047], 100 Hz, 1 g about 512 counts
   labels   uint8 [N]        class id 0..8 (C5: 0 none, 1 swipe right, 2 swipe left, 3 raise,
                             4 push down, 5 circle CW, 6 circle CCW, 7 twist, 8 thrust)
@@ -21,7 +21,7 @@ Swipe signs follow the C1 wand frame, Y = left: a swipe to the RIGHT moves the t
 splitting mechanics only.
 
 Motion onset is near sample 15 (the trigger position, C1.5) with +-3 samples of jitter.
-Option --onset-jitter LO,HI (default off, output byte-identical to before): each GESTURE onset is drawn
+Option --onset-jitter LO,HI (default off; with it off the output only depends on the seed): each GESTURE onset is drawn
 uniformly in [15+LO, 15+HI] instead (class 0 is unchanged). It approximates the trigger latency: the live
 trigger fires a few to ~40 samples after the true onset, so the onset sits at window index ~-10..27 (negative = onset before the window start) rather
 than 15 (integration spike S3-1 finding 5; e.g. --onset-jitter=-25,12). It is only an approximation;
@@ -41,6 +41,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gesture_labels  # noqa: E402
+
+AXES = 4   # values per window row (F, L, U, W); = features_ref.AXES
 
 WINDOW_LEN = 150
 N_CLASSES = 9
@@ -91,9 +93,11 @@ def make_window(cls, rng, onset_jitter=None):
     Args: cls (int 0..8 class id); rng (numpy Generator, advanced in place); onset_jitter (None for the
     default onset 15 + integers(-3, 3), or a (lo, hi) tuple of ints, lo <= hi: gesture onset
     15 + integers(lo, hi) inclusive; class 0 ignores it; the number of rng draws is the same either way).
-    Returns: int16 ndarray [150,3], clipped to [-2048, 2047].
+    Returns: int16 ndarray [150,AXES], clipped to [-2048, 2047]. Column 3 is W, the roll rate about the tip in
+    firmware units (2.05 counts per deg/s): non-zero for twist and for the class-0 slow tilt.
     """
     t = np.arange(WINDOW_LEN, dtype=np.float64)
+    roll = np.zeros(WINDOW_LEN)   # roll angle about the tip (X), radians
     gmag = rng.uniform(490.0, 530.0)
     acc = np.zeros((WINDOW_LEN, 3))
     noise = rng.uniform(2.0, 6.0)
@@ -125,6 +129,7 @@ def make_window(cls, rng, onset_jitter=None):
             span = int(rng.integers(100, 200))
             ang = math.radians(rng.uniform(40, 110)) * _smooth((t - start) / span)
             g = _rot(g0, ax, ang)
+            roll = ax[0] * ang
     else:
         g0 = _start_gravity(rng)
         g = np.tile(g0, (WINDOW_LEN, 1))
@@ -145,6 +150,7 @@ def make_window(cls, rng, onset_jitter=None):
         elif cls == 7:       # twist: roll about X plus weak Y wobble
             ang = math.radians(rng.uniform(60, 120)) * rng.choice([-1, 1]) * _smooth(u)
             g = _rot(g0, np.array([1.0, 0.0, 0.0]), ang)
+            roll = ang
             acc[:, 1] = 0.2 * amp * np.sin(2 * math.pi * 2.0 * uu) * inside
         elif cls == 8:       # thrust along X, then brake
             d3 = max(dur // 2, 15)
@@ -155,20 +161,21 @@ def make_window(cls, rng, onset_jitter=None):
             acc[:, 0] = amp * np.sin(math.pi * np.clip(u3, 0, 1)) * fwd \
                 - 0.5 * amp * np.sin(math.pi * np.clip(u4, 0, 1)) * brk
     sig = gmag * g + acc + rng.normal(0.0, noise, (WINDOW_LEN, 3))
-    return np.clip(np.rint(sig), -2048, 2047).astype(np.int16)
+    w = np.gradient(roll) * 100.0 * (180.0 / math.pi) * (32.8 / 16.0) + rng.normal(0.0, 2.0, WINDOW_LEN)
+    return np.clip(np.rint(np.column_stack([sig, w])), -2048, 2047).astype(np.int16)
 
 
 def make_dataset(per_class, seed, onset_jitter=None):
     """Build a whole synthetic dataset.
 
     Args: per_class (int windows per class, >= 1); seed (int, deterministic output); onset_jitter (None or
-    (lo, hi) as in make_window; None keeps the output byte-identical to the original generator).
-    Returns: dict with windows int16 [N,150,3], labels uint8 [N], subject uint8 [N], session uint16 [N];
+    (lo, hi) as in make_window; None keeps the original onset rule).
+    Returns: dict with windows int16 [N,150,AXES], labels uint8 [N], subject uint8 [N], session uint16 [N];
     rows are shuffled. Sessions are 12 pseudo-sessions, each inside one of 4 pseudo-subjects.
     """
     rng = np.random.default_rng(seed)
     n = per_class * N_CLASSES
-    win = np.zeros((n, WINDOW_LEN, 3), dtype=np.int16)
+    win = np.zeros((n, WINDOW_LEN, AXES), dtype=np.int16)
     lab = np.zeros(n, dtype=np.uint8)
     i = 0
     for c in range(N_CLASSES):
@@ -186,9 +193,9 @@ def make_dataset(per_class, seed, onset_jitter=None):
 def start_tilt_deg(windows):
     """Start tilt of each window, the angle between the median of its first 10 samples and +Z.
 
-    Args: windows (int16 ndarray [N,150,3]). Returns: float ndarray [N] degrees (0 = upright).
+    Args: windows (int16 ndarray [N,150,AXES]). Returns: float ndarray [N] degrees (0 = upright).
     """
-    v = np.median(windows[:, :10, :].astype(np.float64), axis=1)
+    v = np.median(windows[:, :10, :3].astype(np.float64), axis=1)
     return np.degrees(np.arccos(np.clip(v[:, 2] / np.linalg.norm(v, axis=1), -1.0, 1.0)))
 
 
@@ -212,7 +219,7 @@ def _selftest():
     """
     d = make_dataset(150, 4)
     d2 = make_dataset(150, 4)
-    if d["windows"].shape != (150 * N_CLASSES, WINDOW_LEN, 3) or d["windows"].dtype != np.int16:
+    if d["windows"].shape != (150 * N_CLASSES, WINDOW_LEN, AXES) or d["windows"].dtype != np.int16:
         print("FAIL windows shape or dtype")
         return 1
     if not (np.array_equal(d["windows"], d2["windows"]) and np.array_equal(d["labels"], d2["labels"])):

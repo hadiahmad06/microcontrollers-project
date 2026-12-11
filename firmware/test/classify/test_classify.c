@@ -760,7 +760,7 @@ static void directed(void)
     v_dist(g_b, 3000u, -1); (void)knn_learn(10, g_b);
     v_dist(g_win, 700u, 1);
     T_case("tie_rad", g_win, 3u, 0, 0u, 0u);
-    /* x8 extremes: max L1 15240, products above 16 bits */
+    /* x8 extremes: max L1 254 * KNN_DIM, products above 16 bits */
     knn_reset();
     v_mk(g_a, 127, 0, 0); (void)knn_learn(9, g_a);
     v_mk(g_b, -127, 0, 0); (void)knn_learn(10, g_b);

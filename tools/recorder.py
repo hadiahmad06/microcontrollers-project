@@ -32,6 +32,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import c2_proto  # noqa: E402
 import features_ref  # noqa: E402
+AXES = features_ref.AXES   # values per window row (F, L, U, W)
 from gesture_labels import LABELS, parse_label  # noqa: E402
 
 # per-window arrays of the output file: key -> dtype
@@ -54,7 +55,7 @@ def peak_l1(w):
     """Peak L1 deviation of a window from its first sample.
 
     Args:
-        w: array-like [150,3] of ints.
+        w: array-like [150,AXES] of ints.
     Returns:
         int, max over samples of sum over axes of |s - s[0]| (counts).
     """
@@ -215,8 +216,8 @@ def _load_existing(path):
         meta = json.loads(str(z["meta"]))
     except (OSError, ValueError, KeyError) as e:
         raise Fatal(2, "cannot append to %s: not a recorder file (%s)" % (path, e))
-    if arrs["windows"].ndim != 3 or arrs["windows"].shape[1:] != (150, 3):
-        raise Fatal(2, "cannot append to %s: windows is not [N,150,3]" % path)
+    if arrs["windows"].ndim != 3 or arrs["windows"].shape[1:] != (150, AXES):
+        raise Fatal(2, "cannot append to %s: windows is not [N,150,AXES]" % path)
     return arrs, syn, meta
 
 
@@ -327,7 +328,7 @@ class Recorder:
         """Handle one decoded frame (HELLO gate, window storage)."""
         if f.ftype == c2_proto.T_HELLO:
             h = c2_proto.parse_hello(f.payload)
-            for k, want in (("proto_ver", 1), ("odr_hz", 100), ("range_g", 4), ("n_samples", 150), ("pre_trig", 15)):
+            for k, want in (("proto_ver", 2), ("odr_hz", 100), ("range_g", 4), ("n_samples", 150), ("pre_trig", 15)):
                 if h[k] != want:
                     self.hello = h
                     raise Fatal(3, "HELLO mismatch: %s = %d, expected %d" % (k, h[k], want))
@@ -418,7 +419,7 @@ class Recorder:
         arrays = {}
         for k, dt in OUT_KEYS:
             if k == "windows":
-                new = np.array(self.cols[k], dtype=dt).reshape(-1, 150, 3)
+                new = np.array(self.cols[k], dtype=dt).reshape(-1, 150, AXES)
             else:
                 new = np.array(self.cols[k], dtype=dt)
             arrays[k] = np.concatenate([self.old[k], new]) if self.old is not None else new
@@ -558,7 +559,7 @@ STREAM_WRITE_EVERY = 16          # chunks between atomic rewrites of the stream 
 
 def check_hello(h):
     """Check a parsed HELLO against the fixed C0/C1.5 values; raises Fatal(3) naming the first wrong field."""
-    for k, want in (("proto_ver", 1), ("odr_hz", 100), ("range_g", 4), ("n_samples", 150), ("pre_trig", 15)):
+    for k, want in (("proto_ver", 2), ("odr_hz", 100), ("range_g", 4), ("n_samples", 150), ("pre_trig", 15)):
         if h[k] != want:
             raise Fatal(3, "HELLO mismatch: %s = %d, expected %d" % (k, h[k], want))
 
@@ -744,7 +745,7 @@ class StreamRecorder:
 
     def write(self):
         """Rewrite the stream file atomically."""
-        smp = np.concatenate(self.chunks).astype(np.int16) if self.chunks else np.zeros((0, 3), np.int16)
+        smp = np.concatenate(self.chunks).astype(np.int16) if self.chunks else np.zeros((0, AXES), np.int16)
         marks = [[min(mk[0], self.m), mk[1]] for mk in self.marks if self.marks_from is None or mk[0] <= self.m]   # a lagged mark past the stream end is clamped to it
         arrays = {"samples": smp,
                   "chunk_gaps": np.array(self.gaps, dtype=np.int32).reshape(-1, 2),
@@ -859,7 +860,7 @@ def _selftest():
             fails.append(msg)
 
     rng = np.random.default_rng(4)
-    w = rng.integers(-2048, 2048, size=(6, 150, 3)).astype(np.int16)
+    w = rng.integers(-2048, 2048, size=(6, 150, AXES)).astype(np.int16)
     me = os.path.abspath(__file__)
     with tempfile.TemporaryDirectory() as t:
         def run_rec(*a):
@@ -881,7 +882,7 @@ def _selftest():
         r = run_rec("--input", sp, "--out", out, "--plan", "swipe_left:2,none:3", "--no-pause", "--quiet")
         check(r.returncode == 0, "run 1 rc %d %s" % (r.returncode, r.stderr))
         z = np.load(out)
-        check(z["windows"].dtype == np.int16 and z["windows"].shape == (5, 150, 3), "shape")
+        check(z["windows"].dtype == np.int16 and z["windows"].shape == (5, 150, AXES), "shape")
         keep = [0, 1, 3, 4, 5]
         check(np.array_equal(z["windows"], w[keep]), "windows equal")
         check(z["labels"].tolist() == [2, 2, 0, 0, 0], "labels %s" % z["labels"].tolist())
@@ -909,7 +910,7 @@ def _selftest():
         r = run_rec("--out", os.path.join(t, "d.npz"), "--label", "none")
         check(r.returncode == 2, "no source rc 2")
         # --samples: gap, OVR line, marks-from
-        sm = rng.integers(-2048, 2048, size=(16 * 20, 3)).astype(np.int16)
+        sm = rng.integers(-2048, 2048, size=(16 * 20, AXES)).astype(np.int16)
         parts = [c2_proto.encode_hello(0)]
         for c in range(20):
             if c == 8:

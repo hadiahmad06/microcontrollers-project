@@ -8,10 +8,10 @@ No floats; C semantics (truncating division) are emulated with explicit helpers.
 
 import sys
 
-FEATURES_VERSION = 1   # must equal FEATURES_VERSION in features.h
-FEAT_COUNT = 60
+FEATURES_VERSION = 2   # must equal FEATURES_VERSION in features.h (2 = 4 axes F, L, U, W)
+FEAT_COUNT = 80
 WINDOW_LEN = 150
-AXES = 3
+AXES = 4
 SEG_LEN = 15
 SEGMENTS = 10
 X_MIN, X_MAX = -2048, 2047
@@ -61,10 +61,10 @@ def _check_int16(v, what):
 
 
 def features_extract(window):
-    """Compute the 60 integer features of a window.
+    """Compute the FEAT_COUNT (80) integer features of a window.
 
-    window: sequence of 150 samples, each a sequence of 3 ints (X, Y, Z) in
-    [-2048, 2047]. Returns a list of 60 ints, index = 20*axis + 2*seg + k with
+    window: sequence of 150 samples, each a sequence of AXES (4) ints (F, L, U, W) in
+    [-2048, 2047]. Returns a list of 80 ints, index = 20*axis + 2*seg + k with
     k=0 mean (trunc toward zero of sum/15) and k=1 energy = isqrt(sum((x-mean)^2)).
     Raises ValueError for a wrong window length, a bad sample row, or a value
     outside [-2048, 2047].
@@ -73,7 +73,7 @@ def features_extract(window):
         raise ValueError("window must have 150 samples")
     for row in window:
         if len(row) != AXES:
-            raise ValueError("each sample must have 3 axes")
+            raise ValueError("each sample must have %d axes" % AXES)
         for v in row:
             if not (X_MIN <= v <= X_MAX):
                 raise ValueError("sample %d out of 12-bit range" % v)
@@ -113,8 +113,8 @@ def _selftest():
             print("FAIL isqrt32(%d)" % v)
             return 1
     assert c_div_trunc(-7, 2) == -3 and c_div_trunc(7, -2) == -3 and c_div_trunc(0, 5) == 0
-    assert features_extract([[0, 0, 0]] * 150) == [0] * 60
-    assert NONNEG[1] and not NONNEG[0] and len(NONNEG) == 60
+    assert features_extract([[0] * AXES] * 150) == [0] * FEAT_COUNT
+    assert NONNEG[1] and not NONNEG[0] and len(NONNEG) == FEAT_COUNT
     print("features_ref selftest PASS")
     return 0
 

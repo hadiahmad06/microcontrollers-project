@@ -48,7 +48,7 @@ bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h)
     if (tx == NULL || h == NULL || tx->type != T_IDLE) {
         return false;
     }
-    tx->pl[0] = 1u; tx->pl[1] = h->odr_hz; tx->pl[2] = h->range_g; tx->pl[3] = h->n_samples;
+    tx->pl[0] = 2u; tx->pl[1] = h->odr_hz; tx->pl[2] = h->range_g; tx->pl[3] = h->n_samples;
     tx->pl[4] = h->pre_trig; tx->pl[5] = h->feature_ver;
     for (uint8_t i = 0; i < 4u; i++) {
         tx->pl[6 + i] = (uint8_t)(h->model_hash >> (8u * i));
@@ -57,7 +57,7 @@ bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h)
     return true;
 }
 
-bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[3])
+bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[WIN_AXES])
 {
     if (tx == NULL || m == NULL || buf == NULL || tx->type != T_IDLE) {
         return false;
@@ -70,11 +70,11 @@ bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*
     tx->pl[10] = m->flags; tx->pl[11] = (uint8_t)m->class_id; tx->pl[12] = m->conf; tx->pl[13] = m->events;
     tx->rows = buf;
     tx->wid++;
-    begin(tx, 2u, 914u);
+    begin(tx, 2u, (uint16_t)(14u + 150u * WIN_AXES * 2u));
     return true;
 }
 
-bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[3])
+bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[WIN_AXES])
 {
     if (tx == NULL || s == NULL || tx->type != T_IDLE) {
         return false;
@@ -82,7 +82,7 @@ bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[3])
     tx->pl[0] = (uint8_t)tx->chunk; tx->pl[1] = (uint8_t)(tx->chunk >> 8); tx->pl[2] = 16u;
     tx->rows = s;
     tx->chunk++;
-    begin(tx, 4u, 99u);
+    begin(tx, 4u, (uint16_t)(3u + 16u * WIN_AXES * 2u));
     return true;
 }
 
@@ -128,7 +128,7 @@ static uint8_t byte_at(const c2_tx_t *tx, uint16_t p)
     }
     uint16_t s = (uint16_t)(q - pre);
     uint16_t idx = (uint16_t)(s / 2u);
-    uint16_t v = (uint16_t)tx->rows[idx / 3u][idx % 3u];
+    uint16_t v = (uint16_t)tx->rows[idx / WIN_AXES][idx % WIN_AXES];
     return (s & 1u) ? (uint8_t)(v >> 8) : (uint8_t)v;
 }
 

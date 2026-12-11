@@ -21,7 +21,9 @@ import features_ref  # noqa: E402  (FEATURES_VERSION default for encode_hello)
 
 SYNC0, SYNC1 = 0xA5, 0x5A
 T_HELLO, T_WINDOW, T_SAMPLES = 0x01, 0x02, 0x04
-LEN_HELLO, LEN_WINDOW, LEN_SAMPLES = 10, 914, 99
+AXES = features_ref.AXES          # values per row; proto_ver 2 (proto_ver 1 had 3: LEN 914 / 99)
+PROTO_VER = 2
+LEN_HELLO, LEN_WINDOW, LEN_SAMPLES = 10, 14 + 150 * AXES * 2, 3 + 16 * AXES * 2
 HEADER_LEN, CRC_LEN = 6, 2
 N_SAMPLES = 150
 
@@ -53,7 +55,7 @@ def _frame(ftype, seq, payload):
 def _flat(samples, nrows):
     """Check shape and int16 range of nrows x 3 samples; returns a flat list of ints."""
     rows = [tuple(int(v) for v in r) for r in samples]
-    if len(rows) != nrows or any(len(r) != 3 for r in rows):
+    if len(rows) != nrows or any(len(r) != AXES for r in rows):
         raise ValueError("samples must be %d rows of 3 ints" % nrows)
     flat = [v for r in rows for v in r]
     if min(flat) < -32768 or max(flat) > 32767:
@@ -62,7 +64,7 @@ def _flat(samples, nrows):
 
 
 def encode_hello(seq, odr_hz=100, range_g=4, n_samples=150, pre_trig=15,
-                 feature_ver=features_ref.FEATURES_VERSION, model_hash=0, proto_ver=1):
+                 feature_ver=features_ref.FEATURES_VERSION, model_hash=0, proto_ver=PROTO_VER):
     """Encode a HELLO frame.
 
     Args:
@@ -81,16 +83,16 @@ def encode_window(seq, window_id, samples, trig_idx=15, overruns=0, model_hash=0
     """Encode a WINDOW frame.
 
     Args:
-        seq: frame counter (mod 256). window_id: mod 65536. samples: 150 rows of 3 ints (list or
+        seq: frame counter (mod 256). window_id: mod 65536. samples: 150 rows of AXES ints (list or
         numpy array), each within int16. trig_idx, overruns, model_hash, flags, class_id (i8),
         conf, events: payload metadata.
     Returns:
-        922 bytes. Raises ValueError for a wrong shape or an out-of-range sample.
+        1222 bytes. Raises ValueError for a wrong shape or an out-of-range sample.
     """
     flat = _flat(samples, N_SAMPLES)
     p = struct.pack("<HBBHIBbBB", window_id & 0xFFFF, N_SAMPLES, trig_idx, overruns & 0xFFFF,
                     model_hash & 0xFFFFFFFF, flags, class_id, conf, events)
-    p += struct.pack("<450h", *flat)
+    p += struct.pack("<%dh" % (150 * AXES), *flat)
     return _frame(T_WINDOW, seq, p)
 
 
@@ -98,12 +100,12 @@ def encode_samples(seq, chunk, samples):
     """Encode a bring-up SAMPLES frame.
 
     Args:
-        seq: frame counter (mod 256). chunk: chunk counter (mod 65536). samples: 16 rows of 3 ints.
+        seq: frame counter (mod 256). chunk: chunk counter (mod 65536). samples: 16 rows of AXES ints.
     Returns:
-        107 bytes.
+        139 bytes.
     """
     flat = _flat(samples, 16)
-    return _frame(T_SAMPLES, seq, struct.pack("<HB", chunk & 0xFFFF, 16) + struct.pack("<48h", *flat))
+    return _frame(T_SAMPLES, seq, struct.pack("<HB", chunk & 0xFFFF, 16) + struct.pack("<%dh" % (16 * AXES), *flat))
 
 
 def parse_hello(payload):
@@ -115,19 +117,19 @@ def parse_hello(payload):
 
 def parse_window(payload):
     """Parse a WINDOW payload into a dict (window_id, n_samples, trig_idx, overruns, model_hash,
-    flags, class_id (signed), conf, events, samples = list of 150 (x, y, z) tuples)."""
+    flags, class_id (signed), conf, events, samples = list of 150 AXES-tuples)."""
     (wid, n, trig, ovr, mh, flags, cls, conf, ev) = struct.unpack_from("<HBBHIBbBB", payload)
-    flat = struct.unpack_from("<450h", payload, 14)
+    flat = struct.unpack_from("<%dh" % (150 * AXES), payload, 14)
     return {"window_id": wid, "n_samples": n, "trig_idx": trig, "overruns": ovr, "model_hash": mh,
             "flags": flags, "class_id": cls, "conf": conf, "events": ev,
-            "samples": [tuple(flat[i:i + 3]) for i in range(0, 450, 3)]}
+            "samples": [tuple(flat[i:i + AXES]) for i in range(0, 150 * AXES, AXES)]}
 
 
 def parse_samples(payload):
-    """Parse a SAMPLES payload into a dict (chunk, n, samples = 16 (x, y, z) tuples)."""
+    """Parse a SAMPLES payload into a dict (chunk, n, samples = 16 AXES-tuples)."""
     chunk, n = struct.unpack_from("<HB", payload)
-    flat = struct.unpack_from("<48h", payload, 3)
-    return {"chunk": chunk, "n": n, "samples": [tuple(flat[i:i + 3]) for i in range(0, 48, 3)]}
+    flat = struct.unpack_from("<%dh" % (16 * AXES), payload, 3)
+    return {"chunk": chunk, "n": n, "samples": [tuple(flat[i:i + AXES]) for i in range(0, 16 * AXES, AXES)]}
 
 
 class Decoder:
@@ -256,29 +258,29 @@ def _selftest():
     else:
         fails.append("spike c2_ref.py not found at %s" % spike_path)
     rng = random.Random(5)
-    h = dict(proto_ver=1, odr_hz=100, range_g=4, n_samples=150, pre_trig=15,
+    h = dict(proto_ver=PROTO_VER, odr_hz=100, range_g=4, n_samples=150, pre_trig=15,
              feature_ver=features_ref.FEATURES_VERSION, model_hash=0xDEADBEEF)
     hello = encode_hello(7, model_hash=0xDEADBEEF)
     check(len(hello) == 18, "hello length")
-    if spike:
+    if spike and PROTO_VER == 1:
         check(hello == spike.encode_hello(7, h), "hello bytes vs spike")
     wins = []
     for i in range(20):
         if i == 0:
-            s = [(-32768, 32767, -2048)] * 75 + [(2047, -1, 0)] * 75
+            s = [(-32768, 32767, -2048, 5)] * 75 + [(2047, -1, 0, -7)] * 75
         else:
             s = [tuple(rng.choice((-32768, 32767, -2048, 2047, rng.randint(-2048, 2047)))
-                       for _ in range(3)) for _ in range(150)]
+                       for _ in range(AXES)) for _ in range(150)]
         meta = dict(window_id=i + 1000, trig_idx=15, overruns=i, model_hash=i * 77, flags=1,
                     class_id=-3, conf=200, events=5)
         fb = encode_window(i + 1, samples=s, **meta)
-        check(len(fb) == 922, "window length")
-        if spike:
+        check(len(fb) == 6 + LEN_WINDOW + 2, "window length")
+        if spike and PROTO_VER == 1:
             check(fb == spike.encode_window(i + 1, meta, s), "window bytes vs spike %d" % i)
         wins.append((fb, s, meta))
-    sm = encode_samples(3, 70000, [(1, -2, 3)] * 16)
-    check(len(sm) == 107, "samples length")
-    for bad in ([(40000, 0, 0)] * 150, [(0, 0, 0)] * 149):
+    sm = encode_samples(3, 70000, [(1, -2, 3, 4)] * 16)
+    check(len(sm) == 6 + LEN_SAMPLES + 2, "samples length")
+    for bad in ([(40000, 0, 0, 0)] * 150, [(0, 0, 0, 0)] * 149):
         try:
             encode_window(0, 0, bad)
             fails.append("encode_window accepted bad samples")
@@ -307,7 +309,7 @@ def _selftest():
     check(len(Decoder().feed(sm)) == 0, "v1 rejects SAMPLES")
     # flush_stale: false WINDOW header then a HELLO
     d3 = Decoder()
-    fake = bytes((SYNC0, SYNC1, T_WINDOW, 0x92, 0x03, 9))
+    fake = bytes((SYNC0, SYNC1, T_WINDOW, LEN_WINDOW & 0xFF, LEN_WINDOW >> 8, 9))
     fr = d3.feed(fake + hello)
     check(fr == [], "false header stalls")
     fr = d3.flush_stale()

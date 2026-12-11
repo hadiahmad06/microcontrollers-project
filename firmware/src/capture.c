@@ -15,8 +15,8 @@
 
 #define RING_MASK ((uint8_t)(CAPTURE_RING - 1u))  /* CAPTURE_RING is a power of two */
 
-static int16_t         s_buf[CAPTURE_LEN][3];   /* window buffer, sample-major, 900 B */
-static int16_t         s_ring[CAPTURE_RING][3]; /* pre-trigger ring, 96 B */
+static int16_t         s_buf[CAPTURE_LEN][WIN_AXES];   /* window buffer, sample-major, 1200 B */
+static int16_t         s_ring[CAPTURE_RING][WIN_AXES]; /* pre-trigger ring, 128 B */
 static uint8_t         s_head;                  /* ring index of the next write (= oldest when full) */
 static uint8_t         s_count;                 /* valid ring entries 0..CAPTURE_RING */
 static uint8_t         s_fill;                  /* samples stored in s_buf while CAPTURING */
@@ -25,13 +25,14 @@ static capture_stats_t s_stats;
 
 /**
  * Push one sample into the ring, overwriting the oldest entry when full.
- * @param s three int16_t values to store
+ * @param s WIN_AXES int16_t values to store
  */
-static void ring_push(const int16_t s[3])
+static void ring_push(const int16_t s[WIN_AXES])
 {
-    s_ring[s_head][0] = s[0];
-    s_ring[s_head][1] = s[1];
-    s_ring[s_head][2] = s[2];
+    uint8_t a;
+    for (a = 0u; a < WIN_AXES; a++) {
+        s_ring[s_head][a] = s[a];
+    }
     s_head = (uint8_t)((s_head + 1u) & RING_MASK);
     if (s_count < CAPTURE_RING) {
         s_count++;
@@ -42,12 +43,13 @@ static void ring_push(const int16_t s[3])
 static void window_start(void)
 {
     uint8_t i;
+    uint8_t a;
     uint8_t idx = (uint8_t)((s_head + CAPTURE_RING - s_count) & RING_MASK); /* oldest entry; unsigned, no negative intermediate */
 
     for (i = 0u; i < s_count; i++) {
-        s_buf[i][0] = s_ring[idx][0];
-        s_buf[i][1] = s_ring[idx][1];
-        s_buf[i][2] = s_ring[idx][2];
+        for (a = 0u; a < WIN_AXES; a++) {
+            s_buf[i][a] = s_ring[idx][a];
+        }
         idx = (uint8_t)((idx + 1u) & RING_MASK);
     }
     s_fill = s_count;
@@ -83,9 +85,10 @@ bool capture_disarm(void)
     return dropped;
 }
 
-bool capture_push(const int16_t s[3], bool trigger)
+bool capture_push(const int16_t s[WIN_AXES], bool trigger)
 {
     bool opened = false;
+    uint8_t a;
 
     ring_push(s);
 
@@ -97,9 +100,9 @@ bool capture_push(const int16_t s[3], bool trigger)
             s_stats.early_triggers++;
         }
     } else if (s_state == CAPTURE_CAPTURING) {
-        s_buf[s_fill][0] = s[0];
-        s_buf[s_fill][1] = s[1];
-        s_buf[s_fill][2] = s[2];
+        for (a = 0u; a < WIN_AXES; a++) {
+            s_buf[s_fill][a] = s[a];
+        }
         s_fill++;
         if (s_fill >= CAPTURE_LEN) {
             s_state = CAPTURE_READY;
@@ -137,7 +140,7 @@ capture_state_t capture_state(void)
     return s_state;
 }
 
-int16_t (*capture_buffer(void))[3]
+int16_t (*capture_buffer(void))[WIN_AXES]
 {
     return s_buf;
 }

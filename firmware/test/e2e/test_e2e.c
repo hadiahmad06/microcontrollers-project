@@ -9,9 +9,9 @@
  * Output line formats (idx = running window number, hex fields are fixed width, two's complement):
  *   M <hash8> <conf_shift>            model identity
  *   W idx tag scn min_conf cs8        tag L (learn window) or Q (query window); cs8 = FNV-1a checksum
- *                                     of the 450 raw samples (3.8R F-08)
- *   F idx half 30x%04x                features 0..29 (half 0) and 30..59 (half 1)
- *   X idx 60x%02x                     x8
+ *                                     of the FEAT_WINDOW_LEN * FEAT_AXES (600) raw values (3.8R F-08)
+ *   F idx axis 20x%04x                features 20*axis .. 20*axis+19 (one line per axis, FEAT_AXES lines)
+ *   X idx half 40x%02x                x8 entries 40*half .. 40*half+39 (2 lines; simavr UART line limit)
  *   G idx top1 margin8 9x%08x         top1, margin, logits
  *   K idx kid d1 d2 has c_k radius    k-NN result, or "K idx -" when no template / skipped
  *   R idx id conf                     final decision (Q windows only)
@@ -58,7 +58,7 @@ static const uint8_t min_conf_tbl[4] = {0u, 64u, 192u, 255u};
 typedef struct {
     uint32_t base;           /**< gen_base() seed state, nonzero */
     uint32_t nz_seed;        /**< noise seed state, nonzero when nz != 0 */
-    uint16_t pos[DPATCH];    /**< patch position: sample * 3 + axis */
+    uint16_t pos[DPATCH];    /**< patch position: sample * FEAT_AXES + axis */
     int16_t  delta[DPATCH];  /**< patch delta added to that sample value (then clamped) */
     uint8_t  op;             /**< DOP_* */
     uint8_t  scn;            /**< scenario number printed on the W line */
@@ -70,7 +70,7 @@ typedef struct {
 
 #include "dplan.h"   /* generated per model into build/mN/: DPLAN_N and dplan[] */
 
-static int16_t win[FEAT_WINDOW_LEN][3];
+static int16_t win[FEAT_WINDOW_LEN][FEAT_AXES];
 static int16_t feat[FEAT_COUNT];
 static int8_t  x8[FEAT_COUNT];
 static int32_t logits[MLP_N_CLASSES];
@@ -125,10 +125,11 @@ static int16_t clamp12(int32_t v)
 }
 
 /**
- * Pick a rest orientation: gravity of about 512 counts split over the three axes.
+ * Pick a rest orientation: gravity of about 512 counts split over the three accel axes F, L, U (the
+ * fourth axis, the gyro rate W, rests at 0 and is not drawn here).
  *
  * @param s State, updated 6 times.
- * @param g Output per-axis offsets (int32_t[3]).
+ * @param g Output per-axis offsets for axes 0..2 (int32_t[3]).
  * @return None.
  */
 static void rest_orientation(uint32_t *s, int32_t g[3])
@@ -158,10 +159,10 @@ static void rest_orientation(uint32_t *s, int32_t g[3])
  * @param out Window to fill, values in [-2048, 2047].
  * @return None.
  */
-static void gen_base(uint32_t *s, int16_t out[FEAT_WINDOW_LEN][3])
+static void gen_base(uint32_t *s, int16_t out[FEAT_WINDOW_LEN][FEAT_AXES])
 {
     int32_t kind = rnd(s, 7u);
-    int32_t g[3] = {0, 0, 0};
+    int32_t g[FEAT_AXES] = {0, 0, 0, 0};   /* rest offsets; W (axis 3) stays 0 */
     int32_t na = 0, start = 0, len = 0, amp = 0, sub = 0;
     uint16_t i;
     uint8_t a;
@@ -178,7 +179,7 @@ static void gen_base(uint32_t *s, int16_t out[FEAT_WINDOW_LEN][3])
         sub = rnd(s, 4u);
     }
     for (i = 0u; i < FEAT_WINDOW_LEN; i++) {
-        for (a = 0u; a < 3u; a++) {
+        for (a = 0u; a < FEAT_AXES; a++) {
             int32_t v;
             if (kind <= 4) {
                 v = g[a] + rnd(s, (uint32_t)(2 * na + 1)) - na;
@@ -206,7 +207,7 @@ static void gen_base(uint32_t *s, int16_t out[FEAT_WINDOW_LEN][3])
 /**
  * Add per-sample noise to the global window: v += rnd(2*nz+1) - nz, then clamp (mirror of apply_noise()).
  *
- * @param s  Noise state, updated 450 times.
+ * @param s  Noise state, updated FEAT_WINDOW_LEN * FEAT_AXES (600) times.
  * @param nz Noise amplitude, > 0.
  * @return None.
  */
@@ -215,14 +216,14 @@ static void apply_noise(uint32_t *s, int32_t nz)
     uint16_t i;
     uint8_t a;
     for (i = 0u; i < FEAT_WINDOW_LEN; i++) {
-        for (a = 0u; a < 3u; a++) {
+        for (a = 0u; a < FEAT_AXES; a++) {
             win[i][a] = clamp12((int32_t)win[i][a] + rnd(s, (uint32_t)(2 * nz + 1)) - nz);
         }
     }
 }
 
 /**
- * FNV-1a style checksum of the 450 raw samples of the global window (3.8R F-08).
+ * FNV-1a style checksum of the 600 raw values of the global window (3.8R F-08).
  *
  * @return cs = fold of (cs ^ (uint16_t)v) * 16777619, start 2166136261, uint32_t arithmetic.
  */
@@ -232,7 +233,7 @@ static uint32_t win_checksum(void)
     uint16_t i;
     uint8_t a;
     for (i = 0u; i < FEAT_WINDOW_LEN; i++) {
-        for (a = 0u; a < 3u; a++) {
+        for (a = 0u; a < FEAT_AXES; a++) {
             cs = (cs ^ (uint32_t)(uint16_t)win[i][a]) * 16777619u;
         }
     }
@@ -255,8 +256,8 @@ static void build_window(const dstep_t *d)
         apply_noise(&ns, (int32_t)d->nz);
     }
     for (p = 0u; p < d->np; p++) {
-        uint16_t i = (uint16_t)(d->pos[p] / 3u);
-        uint8_t a = (uint8_t)(d->pos[p] % 3u);
+        uint16_t i = (uint16_t)(d->pos[p] / FEAT_AXES);
+        uint8_t a = (uint8_t)(d->pos[p] % FEAT_AXES);
         win[i][a] = clamp12((int32_t)win[i][a] + (int32_t)d->delta[p]);
     }
 }
@@ -278,18 +279,21 @@ static uint8_t stage_mlp(uint16_t idx, uint8_t is_q, uint8_t scn, uint8_t minc, 
     top1 = mlp_forward(feat, x8, logits, margin);
     printf("W %u %s %u %u %08lx\n", (unsigned)idx, (is_q != 0u) ? "Q" : "L", (unsigned)scn, (unsigned)minc,
            (unsigned long)win_checksum());
-    for (h = 0u; h < 2u; h++) {
+    for (h = 0u; h < FEAT_AXES; h++) {
         printf("F %u %u", (unsigned)idx, (unsigned)h);
-        for (i = 0u; i < 30u; i++) {
-            printf(" %04x", (unsigned)(uint16_t)feat[30u * h + i]);
+        for (i = 0u; i < 20u; i++) {
+            printf(" %04x", (unsigned)(uint16_t)feat[20u * h + i]);
         }
         printf("\n");
     }
-    printf("X %u", (unsigned)idx);
-    for (i = 0u; i < FEAT_COUNT; i++) {
-        printf(" %02x", (unsigned)(uint8_t)x8[i]);
+    for (h = 0u; h < 2u; h++) {
+        printf("X %u %u", (unsigned)idx, (unsigned)h);
+        for (i = 0u; i < FEAT_COUNT / 2u; i++) {
+            printf(" %02x", (unsigned)(uint8_t)x8[(FEAT_COUNT / 2u) * h + i]);
+        }
+        printf("\n");
     }
-    printf("\nG %u %u %08lx", (unsigned)idx, (unsigned)top1, (unsigned long)(uint32_t)*margin);
+    printf("G %u %u %08lx", (unsigned)idx, (unsigned)top1, (unsigned long)(uint32_t)*margin);
     for (i = 0u; i < MLP_N_CLASSES; i++) {
         printf(" %08lx", (unsigned long)(uint32_t)logits[i]);
     }

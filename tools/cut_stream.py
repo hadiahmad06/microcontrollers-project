@@ -31,6 +31,8 @@ import trigger_ref  # noqa: E402
 from gesture_labels import LABELS  # noqa: E402
 import recorder  # noqa: E402
 
+AXES = 4   # values per window row (F, L, U, W); = features_ref.AXES
+
 ODR = 100            # samples per second (C0)
 REL_DELAY = 135
 OVR_SPAN = 16        # an OVR line at sample o means samples o-16..o may have been lost (one FIFO chunk): windows touching it are dropped
@@ -121,7 +123,7 @@ def cut(stream, thr_mg=250, after_s=2.0, none_gap_s=1.0):
         wins.append(smp[t - trigger_ref.PRE:t + trigger_ref.POST])
         labs.append(lab)
         ts.append(t)
-    return {"windows": np.array(wins, dtype=np.int16).reshape(-1, 150, 3), "labels": np.array(labs, dtype=np.uint8),
+    return {"windows": np.array(wins, dtype=np.int16).reshape(-1, 150, AXES), "labels": np.array(labs, dtype=np.uint8),
             "trig_sample": np.array(ts, dtype=np.int32), "marks": marks, "per_mark": per_mark, "n_trig": len(trigs),
             "dropped_gap": dropped_gap, "dropped_ambiguous": dropped_amb, "dropped_edge": dropped_edge}
 
@@ -177,8 +179,8 @@ def load_stream(path):
     except (OSError, ValueError, KeyError) as e:
         print("error: cannot read stream %s: %s" % (path, e), file=sys.stderr)
         sys.exit(2)
-    if st["samples"].ndim != 2 or st["samples"].shape[1] != 3:
-        print("error: %s: samples must be [M,3]" % path, file=sys.stderr)
+    if st["samples"].ndim != 2 or st["samples"].shape[1] != AXES:
+        print("error: %s: samples must be [M,%d]" % (path, AXES), file=sys.stderr)
         sys.exit(2)
     return st
 
@@ -193,7 +195,7 @@ def _selftest():
 
     rng = np.random.default_rng(3)
     M = 3000
-    smp = np.zeros((M, 3), np.int32)
+    smp = np.zeros((M, AXES), np.int32)
     smp[:, 2] = 512                                           # 1 g on Z at +-4 g (C0: 512 counts/g... resting)
     smp += rng.integers(-2, 3, size=smp.shape)
     bursts = [300, 700, 1100, 1700, 2300]

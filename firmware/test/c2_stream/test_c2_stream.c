@@ -30,8 +30,8 @@ typedef struct { const char *name; uint16_t first; uint16_t count; uint8_t host_
 static c2_tx_t g_tx;
 static c2_hello_t g_hello;
 static c2_window_meta_t g_meta;
-static int16_t g_win[150][3];
-static int16_t g_smp[16][3];
+static int16_t g_win[150][WIN_AXES];
+static int16_t g_smp[16][WIN_AXES];
 static uint8_t g_out[256];
 
 static const uint16_t k_ext[12] = {0x8000u, 0x7FFFu, 0xFFFFu, 0x0000u, 0x0001u, 0x00FFu, 0x0100u, 0xFF00u,
@@ -53,15 +53,15 @@ static uint32_t rnd(uint32_t *s)
     return x;
 }
 
-/** Fill rows x 3 int16 with a pattern kind; mirrors oracle.fill.
- * @param buf Rows of 3.
+/** Fill rows x WIN_AXES int16 with a pattern kind; mirrors oracle.fill.
+ * @param buf Rows of WIN_AXES values.
  * @param rows Row count.
  * @param k Kind (>= 0 seeded random, -1 extremes, -2 zeros, -3 byte patterns, -4 ramp).
  * @return None. */
-static void fill(int16_t (*buf)[3], uint16_t rows, int16_t k)
+static void fill(int16_t (*buf)[WIN_AXES], uint16_t rows, int16_t k)
 {
     uint32_t s = ((uint32_t)(uint16_t)(k + 1)) * 0x9E3779B1u;
-    for (uint16_t i = 0; i < (uint16_t)(rows * 3u); i++) {
+    for (uint16_t i = 0; i < (uint16_t)(rows * WIN_AXES); i++) {
         int16_t v;
         if (k >= 0) {
             v = (int16_t)(uint16_t)(rnd(&s) >> 8);
@@ -74,7 +74,7 @@ static void fill(int16_t (*buf)[3], uint16_t rows, int16_t k)
         } else {
             v = (int16_t)((int16_t)i * 7 - 400);
         }
-        buf[i / 3u][i % 3u] = v;
+        buf[i / WIN_AXES][i % WIN_AXES] = v;
     }
 }
 
@@ -162,13 +162,13 @@ static void crc_op(int16_t a, uint16_t b)
  * @return None. */
 static void bulk(char kind, uint32_t n)
 {
-    uint16_t flen = kind == 'H' ? 18u : (kind == 'W' ? 922u : 107u);
+    uint16_t flen = kind == 'H' ? 18u : (kind == 'W' ? (uint16_t)(8u + 14u + 150u * WIN_AXES * 2u) : (uint16_t)(8u + 3u + 16u * WIN_AXES * 2u));
     uint32_t hash = 0x811C9DC5u, bytes = 0u, rel = 0u, badcrc = 0u, badlen = 0u, startfail = 0u, diff = 0u;
     uint16_t refcrc = 0u;
     for (uint32_t f = 0; f < n; f++) {
         bool ok = kind == 'H' ? c2_tx_start_hello(&g_tx, &g_hello)
-                : (kind == 'W' ? c2_tx_start_window(&g_tx, &g_meta, (const int16_t (*)[3])g_win)
-                               : c2_tx_start_samples(&g_tx, (const int16_t (*)[3])g_smp));
+                : (kind == 'W' ? c2_tx_start_window(&g_tx, &g_meta, (const int16_t (*)[WIN_AXES])g_win)
+                               : c2_tx_start_samples(&g_tx, (const int16_t (*)[WIN_AXES])g_smp));
         if (!ok) {
             startfail++;
             continue;
@@ -241,9 +241,9 @@ static void exec_op(const op_t *o)
         if (o->op == 'H') {
             r = c2_tx_start_hello(&g_tx, &g_hello);
         } else if (o->op == 'W') {
-            r = c2_tx_start_window(&g_tx, &g_meta, (const int16_t (*)[3])g_win);
+            r = c2_tx_start_window(&g_tx, &g_meta, (const int16_t (*)[WIN_AXES])g_win);
         } else if (o->op == 'S') {
-            r = c2_tx_start_samples(&g_tx, (const int16_t (*)[3])g_smp);
+            r = c2_tx_start_samples(&g_tx, (const int16_t (*)[WIN_AXES])g_smp);
         } else {
             r = c2_tx_start_text(&g_tx, g_text[o->a]);
         }
@@ -254,7 +254,7 @@ static void exec_op(const op_t *o)
         bool r;
         switch (o->a) {
         case 0: r = c2_tx_start_hello(&g_tx, NULL); break;
-        case 1: r = c2_tx_start_window(&g_tx, NULL, (const int16_t (*)[3])g_win); break;
+        case 1: r = c2_tx_start_window(&g_tx, NULL, (const int16_t (*)[WIN_AXES])g_win); break;
         case 2: r = c2_tx_start_window(&g_tx, &g_meta, NULL); break;
         case 3: r = c2_tx_start_samples(&g_tx, NULL); break;
         default: r = c2_tx_start_text(&g_tx, NULL); break;

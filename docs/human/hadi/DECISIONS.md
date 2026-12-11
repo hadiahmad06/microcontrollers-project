@@ -171,3 +171,13 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "Twist gate" (answered to: "the twist gate (no re-recording), or the full 4th gyro axis (re-record everything)?")
 - Context: noise windows showed up as twist on the bench. The firmware now accepts twist only with >= 40 deg of roll about the tip during the window (CONTRACTS C8); the model and recordings are unchanged.
 - Supersedes: none
+
+## 2026-12-10: Icon blanks after 2 s, DISPLAY_CAP halved
+- Statement: "lets blank the icon after 2 seconds and halve display_cap"
+- Context: battery life and LED supply dips on 2 AA cells. DISPLAY_CAP 32 -> 16; RUN/RECORD blank the matrix 2 s after an icon.
+- Supersedes: none
+
+## 2026-12-10: Gyro tip-rate axis in the window, replacing the twist gate
+- Statement: "i want to keep training. and actually fix the twist issue. this gated workaround is buns"
+- Context: replaces the twist gate with the option offered the same day: a 4th window axis W (gyro rate about the tip) as a model input. All recordings must be redone (CONTRACTS C1.3 note, C8).
+- Supersedes: 2026-12-10 "Twist gate instead of a 4th gyro axis"

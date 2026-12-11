@@ -35,14 +35,14 @@ uint16_t features_isqrt32(uint32_t n)
 /**
  * Compute the (mean, energy) pair for one 15-sample segment of one axis.
  *
- * @param x        Window base pointer (sample-major, 3 axes); read only.
+ * @param x        Window base pointer (sample-major, FEAT_AXES axes); read only.
  * @param first    Index of the first sample of the segment (0,15,...,135).
  * @param axis     Axis column, 0..2.
  * @param mean_o   Output: truncated mean of the segment.
  * @param energy_o Output: floor(sqrt(sum of squared deviations)).
  * @return         None.
  */
-static void segment_features(int16_t (*x)[3], int16_t first, int16_t axis,
+static void segment_features(int16_t (*x)[FEAT_AXES], int16_t first, int16_t axis,
                              int16_t *mean_o, int16_t *energy_o)
 {
     int16_t sum = 0;
@@ -65,7 +65,7 @@ static void segment_features(int16_t (*x)[3], int16_t first, int16_t axis,
 }
 
 /* Doc comment for features_extract is in features.h. */
-void features_extract(int16_t (*x)[3], int16_t out[60])
+void features_extract(int16_t (*x)[FEAT_AXES], int16_t out[FEAT_COUNT])
 {
     int16_t a, s;
     for (a = 0; a < FEAT_AXES; a++) {

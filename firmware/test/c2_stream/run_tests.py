@@ -95,14 +95,14 @@ def check(label, cmd, avr, timeout):
         fails.append("exit code %d %s" % (rc, err.strip()[:300]))
     nbad = compare(got, exp, fails)
     nfr = check_decode(got, streams, fails)
-    # spec X2: a WINDOW needs at least ceil(922/32) = 29 pump calls when room >= 32 (direct check)
+    # spec X2: a WINDOW needs at least ceil(1222/32) = 39 pump calls when room >= 32 (direct check)
     for i, ln in enumerate(got):
         if ln == "== win_room_32":
             j = i
             while not got[j].startswith("D calls="):
                 j += 1
-            if int(got[j].split("=")[1].split()[0]) < 29:
-                fails.append("fewer than 29 pump calls for a WINDOW at room 32")
+            if int(got[j].split("=")[1].split()[0]) < -(-(8 + oracle.LEN_WINDOW) // 32):
+                fails.append("fewer than ceil(frame/32) pump calls for a WINDOW at room 32")
     if fails:
         print("FAIL %s: %d mismatching lines of %d" % (label, nbad, len(exp)))
         for f in fails[:12]:
@@ -120,9 +120,13 @@ def main():
     ap.add_argument("--elf", required=True)
     ap.add_argument("--sim16", required=True, help="path of run_sim16.sh")
     ap.add_argument("--sim-timeout", type=int, default=900)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     ok = check("host", [a.host], False, 900)
-    ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], True, a.sim_timeout + 30) and ok
+    if a.no_sim16:
+        print("SKIP sim16 half (--no-sim16)")
+    else:
+        ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], True, a.sim_timeout + 30) and ok
     print("c2_stream suite PASS" if ok else "c2_stream suite FAIL")
     return 0 if ok else 1
 

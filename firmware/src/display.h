@@ -21,7 +21,7 @@
 
 /** Per-channel brightness cap (compile-time). Each channel c becomes (c*CAP+127)/255, 0..CAP. */
 #ifndef DISPLAY_CAP
-#define DISPLAY_CAP 32u
+#define DISPLAY_CAP 16u   /* halved from 32 on 2026-12-10 (battery life, supply dips) */
 #endif
 #if DISPLAY_CAP > 255
 #error "DISPLAY_CAP must be <= 255: cap_channel() returns uint8_t and its proof assumes a result <= 255"

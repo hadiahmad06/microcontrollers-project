@@ -6,7 +6,7 @@ Checks: host binary (many windows), sim16 ELF (fewer windows, 16-bit int), the C
 (isqrt sweep, FEAT_IS_NONNEG, FEATURES_VERSION) and tools/features_ref.py vs the oracle.
 Prints PASS/FAIL/SKIP lines and a final "features suite PASS" (exit 0) or exit 1.
 Usage: run_tests.py --host BIN --elf ELF --sim-run run_sim16.sh --tools DIR [--spike]
-                    [--seed N] [--n-host N] [--n-sim N] [--sim-timeout S]
+                    [--no-sim16] [--seed N] [--n-host N] [--n-sim N] [--sim-timeout S]
 """
 import argparse
 import os
@@ -38,16 +38,16 @@ def parse(text):
     Args:
         text: stdout of the driver.
     Returns:
-        (edges {e: [60]}, rands {w: [60]}, chk {name: [fields]}, done fields or None)
+        (edges {e: [FEAT_COUNT]}, rands {w: [FEAT_COUNT]}, chk {name: [fields]}, done fields or None)
     """
     edges, rands, chk, done = {}, {}, {}, None
     for line in text.splitlines():
         f = line.split()
         if not f:
             continue
-        if f[0] in ("E", "W") and len(f) == 23 and f[2] in ("0", "1", "2"):
+        if f[0] in ("E", "W") and len(f) == 23 and f[2] in [str(a) for a in range(oracle.AXES)]:
             d = edges if f[0] == "E" else rands
-            d.setdefault(int(f[1]), [None] * 60)[20 * int(f[2]):20 * int(f[2]) + 20] = \
+            d.setdefault(int(f[1]), [None] * oracle.FEAT_COUNT)[20 * int(f[2]):20 * int(f[2]) + 20] = \
                 [int(v) for v in f[3:]]
         elif f[0] == "CHK" and len(f) >= 3:
             chk.setdefault(f[1], []).extend(f[2:])
@@ -76,7 +76,7 @@ def compare(label, edges, rands, seed, n):
             bad.append(("W", w, want, rands.get(w)))
     detail = ""
     for tag, k, want, got in bad[:3]:
-        idx = [i for i in range(60) if got is None or got[i] != want[i]][:4]
+        idx = [i for i in range(oracle.FEAT_COUNT) if got is None or got[i] != want[i]][:4]
         detail += "\n    %s %d idx %s want %s got %s" % (
             tag, k, idx, [want[i] for i in idx], None if got is None else [got[i] for i in idx])
     report("%s outputs match oracle (%d edge + %d random windows)" % (label, oracle.N_EDGE, n),
@@ -136,9 +136,10 @@ def test_ref(tools, n_random, seed):
     except Exception as ex:  # report, do not crash
         report("import tools/features_ref.py", False, repr(ex))
         return
-    report("features_ref constants", getattr(fr, "FEATURES_VERSION", None) == 1 and
-           getattr(fr, "FEAT_COUNT", None) == 60 and
-           list(getattr(fr, "NONNEG", [])) == [(i % 2) == 1 for i in range(60)])
+    report("features_ref constants", getattr(fr, "FEATURES_VERSION", None) == 2 and
+           getattr(fr, "AXES", None) == oracle.AXES and
+           getattr(fr, "FEAT_COUNT", None) == oracle.FEAT_COUNT == 80 and
+           list(getattr(fr, "NONNEG", [])) == [(i % 2) == 1 for i in range(oracle.FEAT_COUNT)])
     bad = 0
     wins = [oracle.edge_window(e) for e in range(oracle.N_EDGE)]
     rng = oracle.Rng(seed)
@@ -167,8 +168,8 @@ def test_ref(tools, n_random, seed):
             sq_bad += 1
     report("features_ref.isqrt32 matches math.isqrt (%d values)" % len(vals), sq_bad == 0)
     for badv in (2048, -2049):
-        for pos in ((0, 0), (77, 1), (149, 2)):
-            w = [[0, 0, 0] for _ in range(150)]
+        for pos in ((0, 0), (77, 1), (149, 2), (100, oracle.AXES - 1)):
+            w = [[0] * oracle.AXES for _ in range(150)]
             w[pos[0]][pos[1]] = badv
             try:
                 fr.features_extract(w)
@@ -176,7 +177,7 @@ def test_ref(tools, n_random, seed):
             except ValueError:
                 ok = True
             report("features_ref raises ValueError for %d at %s" % (badv, pos), ok)
-    for rows, width in ((149, 3), (151, 3), (150, 2), (150, 4)):
+    for rows, width in ((149, oracle.AXES), (151, oracle.AXES), (150, 2), (150, 3), (150, oracle.AXES + 1)):
         w = [[0] * width for _ in range(rows)]
         try:
             fr.features_extract(w)
@@ -185,7 +186,7 @@ def test_ref(tools, n_random, seed):
             ok = True
         report("features_ref raises ValueError for %d rows of width %d" % (rows, width), ok)
     for edge in (-2048, 2047):
-        w = [[edge] * 3 for _ in range(150)]
+        w = [[edge] * oracle.AXES for _ in range(150)]
         try:
             ok = list(fr.features_extract(w)) == oracle.expected(w)
         except ValueError:
@@ -223,6 +224,7 @@ def main():
     ap.add_argument("--n-host", type=int, default=5000)
     ap.add_argument("--n-sim", type=int, default=300)
     ap.add_argument("--sim-timeout", type=int, default=600)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
 
     rc, out = run_driver("host", [a.host, str(a.seed), str(a.n_host)], 600)
@@ -232,12 +234,15 @@ def main():
     compare("host", edges, rands, a.seed, a.n_host)
     checks("host", chk, a.spike)
 
-    rc, out = run_driver("sim16", [a.sim_run, a.elf, str(a.sim_timeout)], a.sim_timeout + 30)
-    edges, rands, chk, done = parse(out)
-    report("sim16 driver ran to completion", rc == 0 and done == [str(oracle.N_EDGE), str(a.n_sim)],
-           "rc=%s done=%s" % (rc, done))
-    compare("sim16", edges, rands, a.seed, a.n_sim)
-    checks("sim16", chk, a.spike)
+    if a.no_sim16:
+        print("SKIP sim16 half (--no-sim16)")
+    else:
+        rc, out = run_driver("sim16", [a.sim_run, a.elf, str(a.sim_timeout)], a.sim_timeout + 30)
+        edges, rands, chk, done = parse(out)
+        report("sim16 driver ran to completion", rc == 0 and done == [str(oracle.N_EDGE), str(a.n_sim)],
+               "rc=%s done=%s" % (rc, done))
+        compare("sim16", edges, rands, a.seed, a.n_sim)
+        checks("sim16", chk, a.spike)
 
     if a.spike:
         print("SKIP tools/features_ref.py checks (spike stand-in)")

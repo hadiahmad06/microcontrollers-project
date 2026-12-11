@@ -10,11 +10,17 @@ IMPL_DIR ?= $(SRC_DIR)
 SEEDS    ?= 1,2,3,4,5,6,7,8,9,10
 HOST_N   ?= 3000
 SIM_N    ?= 150
-.PHONY: test clean
+.PHONY: test host clean
 test:
 	HOST_CC='$(HOST_CC)' HOST_CFLAGS='$(HOST_CFLAGS)' AVR_CC='$(AVR_CC)' AVR_CFLAGS='$(AVR_CFLAGS)' \
 	SIM16_RUN='$(SIM16_RUN)' SIM16_SRC='$(SIM16_SRC)' \
 	$(PY) run_tests.py --impl '$(IMPL_DIR)' --build build --seeds $(SEEDS) --host-n $(HOST_N) --sim-n $(SIM_N)
+# host half only (no avr-gcc/simavr): `make host`
+host:
+	HOST_CC='$(HOST_CC)' HOST_CFLAGS='$(HOST_CFLAGS)' AVR_CC='$(AVR_CC)' AVR_CFLAGS='$(AVR_CFLAGS)' \
+	SIM16_RUN='$(SIM16_RUN)' SIM16_SRC='$(SIM16_SRC)' \
+	$(PY) run_tests.py --impl '$(IMPL_DIR)' --build build --seeds $(SEEDS) --host-n $(HOST_N) --skip-sim
+
 clean:
 	rm -rf build
 # [END AI-GENERATED]

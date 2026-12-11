@@ -29,6 +29,7 @@ import sys
 
 M32 = 0xFFFFFFFF
 LEN, PRE, RING = 150, 15, 16
+AXES = 4   # values per sample (WIN_AXES, C1.3 as of 2026-12-10): F, L, U, W
 IDLE, ARMED, CAPT, READY = 0, 1, 2, 3
 
 TRIG_TAB = [10, 30, 100, 400]   # per mille of events that are trigger pushes
@@ -37,18 +38,19 @@ REL_TAB = [10, 30, 80]          # per mille of events that are releases
 
 
 def sample(n):
-    """Return the 3-axis sample for a stream index.
+    """Return the AXES-value sample for a stream index.
 
     Args:
-        n: stream index (unique samples below 2**24; the three axes differ).
+        n: stream index (unique samples below 2**24; the four axes differ).
 
     Returns:
-        A tuple (x, y, z), every value in [-2048, 2047].
+        A tuple (x, y, z, w), every value in [-2048, 2047].
     """
     x = (n & 0xFFF) - 2048
     y = ((n >> 12) & 0xFFF) - 2048
     z = ((((n * 37) & M32) ^ (n >> 5)) & 0xFFF) - 2048
-    return (x, y, z)
+    w = ((((n * 91) & M32) ^ (n >> 3)) & 0xFFF) - 2048
+    return (x, y, z, w)
 
 
 def _build_directed():
@@ -252,7 +254,7 @@ class Model:
         """capture_push: ring push (every state), trigger test (ARMED only), window append.
 
         Args:
-            s: the (x, y, z) sample.
+            s: the AXES-tuple sample.
             trig: True when the trigger flag is set on this sample.
 
         Returns:
@@ -326,10 +328,10 @@ class Model:
 
 
 def _checksum(buf):
-    """Order-sensitive 32-bit checksum of all 450 buffer values (mirror of the C driver).
+    """Order-sensitive 32-bit checksum of all LEN*AXES (600) buffer values (mirror of the C driver).
 
     Args:
-        buf: list of (x, y, z) rows.
+        buf: list of AXES-tuples.
 
     Returns:
         The checksum as an unsigned 32-bit integer.
@@ -342,15 +344,15 @@ def _checksum(buf):
 
 
 def _tri(rows):
-    """Format up to three samples as 'x,y,z x,y,z x,y,z'.
+    """Format up to three samples as 'a,b,c,d a,b,c,d a,b,c,d'.
 
     Args:
-        rows: list of (x, y, z) tuples.
+        rows: list of AXES-tuples.
 
     Returns:
         The formatted string.
     """
-    return " ".join("%d,%d,%d" % r for r in rows)
+    return " ".join(",".join("%d" % v for v in r) for r in rows)
 
 
 class Replay:
@@ -434,7 +436,7 @@ class Replay:
                    (self.dump == 2 and entry and self.entries % 8 == 0)
             if full:
                 for i, r in enumerate(m.buf):
-                    self.out.append("B %d %d,%d,%d" % (i, r[0], r[1], r[2]))
+                    self.out.append("B %d %s" % (i, ",".join("%d" % v for v in r)))
         self.prev = m.state
 
     def script(self, name, text, dump):

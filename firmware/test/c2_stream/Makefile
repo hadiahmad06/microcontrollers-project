@@ -7,11 +7,15 @@ include $(ROOT)/firmware/test/common.mk
 IMPL_DIR ?= $(SRC_DIR)
 IMPL_SRC := $(IMPL_DIR)/c2_stream.c
 IMPL_HDR := $(wildcard $(IMPL_DIR)/*.h)
-.PHONY: test clean
+.PHONY: test host clean
 test: build/test_c2_stream_host build/test_c2_stream_avr.elf
 	$(PY) run_tests.py --host build/test_c2_stream_host --elf build/test_c2_stream_avr.elf \
 	    --sim16 $(SIM16_RUN)
 # the directed scripts live in oracle.py only; the C driver includes them generated
+# host half only (no avr-gcc/simavr): `make host`
+host: build/test_c2_stream_host
+	$(PY) run_tests.py --host build/test_c2_stream_host --elf none --sim16 none --no-sim16
+
 build/scripts.h: oracle.py
 	@mkdir -p build
 	$(PY) oracle.py --emit-header > $@

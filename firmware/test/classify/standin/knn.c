@@ -24,7 +24,7 @@ void knn_reset(void)
  *
  * @param a First vector.
  * @param b Second vector.
- * @return Sum of absolute differences (max 15240).
+ * @return Sum of absolute differences (max 254 * KNN_DIM).
  */
 uint16_t knn_l1(const int8_t a[KNN_DIM], const int8_t b[KNN_DIM])
 {

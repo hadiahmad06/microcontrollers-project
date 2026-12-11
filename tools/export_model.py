@@ -9,7 +9,7 @@ Two subcommands:
   export_model.py header --weights net.npz --norm norm.json --calib calib.npy
                          [--val val.npy --val-labels y.npy] [--k K] [--conf-shift N]
                          [--default-reject N] --out gesture_model.h
-      net.npz holds W1 [16,60], b1 [16], W2 [9,16], b2 [9] (and optionally scalar K).  The
+      net.npz holds W1 [16,80], b1 [16], W2 [9,16], b2 [9] (and optionally scalar K).  The
       exporter does NO offset fold: the net was trained on x8 (/K), so W1_x8 = W1 / K.
 
 Every value written is produced by the recipe and checked against the C4 bounds; a violation
@@ -49,11 +49,11 @@ def feature_defs():
     """C3 feature definitions the exporter depends on (read from tools/features_ref.py, never
     hard-coded).
 
-    Args: none. Returns: (nonneg, version): nonneg is a list of 60 bools (True = non-negative
+    Args: none. Returns: (nonneg, version): nonneg is a list of 80 bools (True = non-negative
     energy feature, offset 0), version is features_ref.FEATURES_VERSION. Raises BoundError if
-    len(NONNEG) != 60.
+    len(NONNEG) != FEAT_COUNT.
     """
-    _need(len(features_ref.NONNEG) == 60, "len(NONNEG) == 60", "len(NONNEG) = %d" % len(features_ref.NONNEG))
+    _need(len(features_ref.NONNEG) == features_ref.FEAT_COUNT, "len(NONNEG) == FEAT_COUNT", "len(NONNEG) = %d" % len(features_ref.NONNEG))
     return list(features_ref.NONNEG), features_ref.FEATURES_VERSION
 
 
@@ -475,7 +475,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     n = sub.add_parser("norm", help="compute GM_IN_OFF / GM_IN_SH from calibration features")
-    n.add_argument("--features", required=True, help=".npy [n,60] raw int16 features")
+    n.add_argument("--features", required=True, help=".npy [n,80] raw int16 features")
     n.add_argument("--out", required=True, help="norm.json")
     n.add_argument("--percentile", type=float, default=99.9)
     h = sub.add_parser("header", help="quantize a float net and write gesture_model.h")

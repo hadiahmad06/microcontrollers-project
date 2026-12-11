@@ -27,13 +27,18 @@ SIMDEFS := -DTEST_SEED=$(SEED)u -DTEST_N=$(N_SIM) -DTEST_KSTEP=509 -DTEST_NRAND_
 SRCS := test_features.c $(IMPL_DIR)/features.c $(SIM16_SRC)
 DEPS := test_features.c ss_table.h $(IMPL_DIR)/features.c $(IMPL_DIR)/features.h $(SIM16_DIR)/sim16.h
 
-.PHONY: test clean FORCE
+.PHONY: test host clean FORCE
 test: build/test_host build/test_avr.elf ss_table.py
 	$(PY) run_tests.py --host build/test_host --elf build/test_avr.elf --sim-run $(SIM16_RUN) \
 	    --tools $(TOOLS_DIR) --seed $(SEED) --n-host $(N_HOST) --n-sim $(N_SIM) \
 	    --sim-timeout $(SIM_TIMEOUT) $(RUNFLAGS)
 
 # Rebuilt every time because IMPL_DIR / SPIKE / SEED may change between runs.
+# host half only (no avr-gcc/simavr): `make host`
+host: build/test_host ss_table.py
+	$(PY) run_tests.py --host build/test_host --elf none --sim-run none --no-sim16 \
+	    --tools $(TOOLS_DIR) --seed $(SEED) --n-host $(N_HOST) $(RUNFLAGS)
+
 build/test_host: $(DEPS) FORCE
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) $(INC) $(EXTRA) -o $@ $(SRCS)

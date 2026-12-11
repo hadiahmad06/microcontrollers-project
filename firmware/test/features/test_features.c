@@ -78,10 +78,10 @@ static uint32_t rng_next(void)
  * Fill one fixed edge window; see oracle.py edge_window() for the identical definition.
  *
  * @param e Edge window number, 0 .. N_EDGE-1.
- * @param x Window to fill (150 samples x 3 axes).
+ * @param x Window to fill (150 samples x FEAT_AXES axes).
  * @return None.
  */
-static void fill_edge(int16_t e, int16_t (*x)[3])
+static void fill_edge(int16_t e, int16_t (*x)[FEAT_AXES])
 {
     int16_t i, a;
     for (i = 0; i < FEAT_WINDOW_LEN; i++) {
@@ -100,7 +100,7 @@ static void fill_edge(int16_t e, int16_t (*x)[3])
             } else if (e == 4) {
                 v = ((j & 1) == 0) ? 2047 : -2048;      /* 8 high, 7 low per segment */
             } else if (e == 5) {
-                v = (a == 0) ? -2048 : ((a == 1) ? 2047 : 0);
+                v = (a == 0) ? -2048 : ((a == 1) ? 2047 : ((a == 2) ? 0 : 1));
             } else if (e == 6) {
                 v = (((int32_t)i * 37 + (int32_t)a * 101) % 4096) - 2048;
             } else if (e < N_EDGE_FIXED + SS_NT) {
@@ -123,7 +123,7 @@ static void fill_edge(int16_t e, int16_t (*x)[3])
  * @param x Window to fill.
  * @return None.
  */
-static void fill_random(int32_t w, int16_t (*x)[3])
+static void fill_random(int32_t w, int16_t (*x)[FEAT_AXES])
 {
     int16_t i, a;
     int32_t c = 0;
@@ -156,12 +156,12 @@ static void fill_random(int32_t w, int16_t (*x)[3])
 }
 
 /**
- * Print one window as three lines (one per axis, 20 features each): the simavr UART path
- * breaks lines longer than 255 characters, so a 60-value line would be split.
+ * Print one window as FEAT_AXES lines (one per axis, 20 features each): the simavr UART path
+ * breaks lines longer than 255 characters, so an 80-value line would be split.
  *
  * @param tag 'E' or 'W'.
  * @param n   Window number.
- * @param out The 60 features.
+ * @param out The FEAT_COUNT features.
  * @return None.
  */
 static void print_line(char tag, int32_t n, const int16_t *out)
@@ -280,7 +280,7 @@ int main(void)
 int main(int argc, char **argv)
 #endif
 {
-    static int16_t x[FEAT_WINDOW_LEN][3];
+    static int16_t x[FEAT_WINDOW_LEN][FEAT_AXES];
     static int16_t out[FEAT_COUNT];
     uint32_t seed = (uint32_t)TEST_SEED;
     int32_t n = TEST_N, w;
@@ -308,12 +308,12 @@ int main(int argc, char **argv)
         }
         printf("CHK nonneg %d\n", (int)bad);
         fails += bad;
-        printf("CHK version %d\n", (FEATURES_VERSION == 1u) ? 0 : 1);
-        if (FEATURES_VERSION != 1u) {
+        printf("CHK version %d\n", (FEATURES_VERSION == 2u) ? 0 : 1);
+        if (FEATURES_VERSION != 2u) {
             fails++;
         }
-        if (FEAT_WINDOW_LEN != 150 || FEAT_AXES != 3 || FEAT_SEG_LEN != 15 ||
-            FEAT_SEGMENTS != 10 || FEAT_COUNT != 60) {
+        if (FEAT_WINDOW_LEN != 150 || FEAT_AXES != 4 || FEAT_SEG_LEN != 15 ||
+            FEAT_SEGMENTS != 10 || FEAT_COUNT != 80) {
             printf("CHK dims 1\n");
             fails++;
         } else {

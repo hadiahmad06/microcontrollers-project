@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #define CAPTURE_LEN   150u
+#define WIN_AXES      4u   /* values per sample: F, L, U, W (C1.3 2026-12-10) */
 #define CAPTURE_PRE    15u
 #define CAPTURE_RING   16u
 
@@ -28,7 +29,7 @@ bool capture_disarm(void);
  * @param trigger True when the trigger rule fired on this sample.
  * @return true iff this call opened a window (ARMED -> CAPTURING); false otherwise.
  */
-bool capture_push(const int16_t s[3], bool trigger);
+bool capture_push(const int16_t s[WIN_AXES], bool trigger);
 /** FIFO overrun seen: count it, empty the ring (all states), drop an open window.
  *  @return true iff an open window was dropped (CAPTURING -> ARMED). */
 bool capture_overrun(void);
@@ -36,8 +37,8 @@ bool capture_overrun(void);
 bool capture_release(void);
 /** @return Current state. */
 capture_state_t capture_state(void);
-/** @return The 150 x 3 window buffer (valid and stable while READY). */
-int16_t (*capture_buffer(void))[3];
+/** @return The 150 x WIN_AXES window buffer (valid and stable while READY). */
+int16_t (*capture_buffer(void))[WIN_AXES];
 /** @return Number of samples currently in the ring (0..16). */
 uint8_t capture_ring_count(void);
 /**

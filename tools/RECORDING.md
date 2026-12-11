@@ -19,7 +19,8 @@ before recording. Since 2026-12-08 (CONTRACTS C8) the wand uses the gyro to rota
 before it is streamed: the windows hold {forward, left, up} acceleration in the x, y, z columns (150 x 3, 60 features,
 C3/C4 unchanged). The direction you face does not matter; up/down and along/across the tip do. **Hold the wand still
 for about 1 s after power-on** (gyro calibration; no window is cut before it ends). Do not mix recordings made before
-2026-12-08 (wand frame) with new ones.
+2026-12-08 (wand frame) with new ones. Since 2026-12-10 every window row is {F, L, U, W} (W = gyro rate about the
+tip): recordings made before that have 3 axes, the tools reject them, and they must be re-recorded.
 
 WORKING ASSUMPTION: open_questions Q1 (C2 as proposed), not decided. Needs the C2 firmware streaming build.
 Python 3 and numpy only; pyserial is optional (a POSIX fallback is built in, Linux/macOS).

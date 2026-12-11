@@ -11,13 +11,13 @@ Usage: python3 oracle.py SEED NSCEN   (prints the expected output)
 import sys
 
 M32 = 0xFFFFFFFF
-DIM = 60
+DIM = 80                    # KNN_DIM (FEAT_COUNT, 4 axes)
 NCLS = 4                  # GESTURE_MAX_LEARNED
 NSLOT = 5                 # GESTURE_TEMPLATES_PER_CLASS
 BASE_ID = 9               # GESTURE_LEARNED_BASE
 OVERRIDE_CONF = 192
 R_MIN, R_DEF, R_MAX = 600, 1200, 4000
-BLOB_SIZE = 4 + NCLS * 2 + NCLS * NSLOT * DIM + 2     # 1214
+BLOB_SIZE = 4 + NCLS * 2 + NCLS * NSLOT * DIM + 2     # 1614
 AMP_TAB = [0, 1, 3, 8, 20, 60]
 BAD_TAB = [0, 8, 13, 255, 14, 15, 100]
 MC_TAB = [0, 1, 64, 191, 192, 193, 255]

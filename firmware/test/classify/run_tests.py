@@ -29,9 +29,12 @@ C5_TABLE = {
 }
 
 # Literal spot checks: (case name, expected Q line before it), (case name, id, conf).
+# Derived from the spec (L1 of two int8 vectors of KNN_DIM entries, extremes +-127 -> 254 per entry).
+DX_MAX = 254 * oracle.DIM          # 20320 for DIM 80
 LITERAL_Q = {
-    "ex_p": "Q 1 9 0 15240 1 255 1200",
-    "ex_m": "Q 1 9 1016 14224 1 236 1200",
+    "ex_p": "Q 1 9 0 %d 1 255 1200" % DX_MAX,
+    "ex_m": "Q 1 9 %d %d 1 %d 1200" % (4 * 254, DX_MAX - 4 * 254,
+                                 (DX_MAX - 8 * 254) * 255 // (DX_MAX - 4 * 254)),   # C5.2: c_k = (d2-d1)*255//d2
     "dz_a": "Q 1 9 0 0 1 0 1200",
     "tie_cls": "Q 1 9 0 0 1 0 1200",
 }
@@ -39,8 +42,8 @@ LITERAL_T = {"rmin_eq": (9, 255), "rmin_over": (-1, 0), "rdef_eq": (9, 255), "rd
              "rmax_eq": (9, 255), "rmax_over": (-1, 0), "rmid_eq": (9, 255), "rmid_over": (-1, 0)}
 # Metadata import cases: 3 directed io_tests calls x 4 classes x 8 cases (6 repaired-CRC -> -2, 2 unrepaired -> -3).
 META_EXPECTED = 3 * 4 * 8
-LITERAL_LINES = ["G 10673", "DX 15240", "DR 600", "DR 1200", "DR 4000", "DR 2000",
-                 "DX128 15300 15300", "DE 2147483647 0 255", "DE 16319 6 254", "DE 16320 6 255",
+LITERAL_LINES = ["G 10673", "DX %d" % DX_MAX, "DR 600", "DR 1200", "DR 4000", "DR 2000",
+                 "DX128 %d %d" % (255 * oracle.DIM, 255 * oracle.DIM), "DE 2147483647 0 255", "DE 16319 6 254", "DE 16320 6 255",
                  "DE 16321 6 255", "DE 1073741824 24 64", "DE 2147483647 24 127", "DE 0 24 0"]
 # Review 3.5R F4: padding / NULL import cases: 3 classes with unused slots x 4 kinds + used_ok + restore; 6 NULL calls.
 PAD_EXPECTED = 3 * 4 + 2
@@ -217,9 +220,13 @@ def main():
     ap.add_argument("--nhost", type=int, default=2000)
     ap.add_argument("--nsim", type=int, default=100)
     ap.add_argument("--sim-timeout", type=int, default=600)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     ok = check("host", [a.host, str(a.seed), str(a.nhost)], a.seed, a.nhost, 600)
-    ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed, a.nsim, a.sim_timeout + 30) and ok
+    if a.no_sim16:
+        print("SKIP sim16 half (--no-sim16)")
+    else:
+        ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed, a.nsim, a.sim_timeout + 30) and ok
     if ok:
         print("classify suite PASS")
         return 0

@@ -23,7 +23,7 @@
  * true. C1.6's "re-arm after a quiet period" is not done here: after a dropped window this module
  * goes straight to ARMED (or IDLE) and the refractory time comes from the trigger module's REARM
  * rule (proposal C1b: quiet >= 16 samples).
- * No float, no malloc, no blocking. All storage is static (900 B buffer + 96 B ring + state).
+ * No float, no malloc, no blocking. All storage is static (1200 B buffer + 128 B ring + state).
  */
 #ifndef CAPTURE_H
 #define CAPTURE_H
@@ -32,6 +32,9 @@
 #include <stdbool.h>
 
 #define CAPTURE_LEN   150u  /**< samples per window */
+/** Values per sample (C1.3 as of 2026-12-10): {F, L, U} accel in the gravity-aligned frame (C8), then W, the gyro rate
+ *  about the tip (wand X, bias removed) >> 4: 2.05 counts per deg/s, +-2048 = +-1000 deg/s. */
+#define WIN_AXES        4u
 #define CAPTURE_PRE    15u  /**< samples before the trigger sample kept in the window */
 #define CAPTURE_RING   16u  /**< ring entries: the trigger sample plus CAPTURE_PRE earlier ones */
 
@@ -75,7 +78,7 @@ bool capture_disarm(void);
  *         including an early trigger and a trigger ignored outside ARMED; if @p trigger was true
  *         and false is returned, the caller must call trigger_release().
  */
-bool capture_push(const int16_t s[3], bool trigger);
+bool capture_push(const int16_t s[WIN_AXES], bool trigger);
 
 /**
  * Report a FIFO overrun or missed drain deadline. Increments overruns and empties the ring (the
@@ -99,11 +102,11 @@ bool capture_release(void);
 capture_state_t capture_state(void);
 
 /**
- * The window buffer, CAPTURE_LEN rows of {X, Y, Z}, oldest sample first.
+ * The window buffer, CAPTURE_LEN rows of WIN_AXES values {F, L, U, W}, oldest sample first.
  * @return pointer to the one static buffer (always the same, never NULL); its contents are defined
  *         only while the state is READY (it is being filled in CAPTURING, stale otherwise)
  */
-int16_t (*capture_buffer(void))[3];
+int16_t (*capture_buffer(void))[WIN_AXES];
 
 /**
  * Samples currently held in the ring.

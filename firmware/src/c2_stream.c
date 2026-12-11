@@ -22,8 +22,8 @@
 #define WINDOW_HEAD    14u   /* WINDOW metadata before the samples */
 #define SAMPLES_HEAD   3u    /* chunk u16, n u8 */
 #define HELLO_LEN      10u
-#define WINDOW_LEN     914u
-#define SAMPLES_LEN    99u
+#define WINDOW_LEN     (14u + (150u * WIN_AXES * 2u))   /* 1214 */
+#define SAMPLES_LEN    (3u + (16u * WIN_AXES * 2u))     /* 131 */
 #define TEXT_MAX       255u
 
 /*
@@ -111,7 +111,7 @@ bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h)
     if ((tx == NULL) || (h == NULL) || (tx->kind != K_IDLE)) {
         return false;
     }
-    tx->head[0] = 1u;                    /* proto_ver */
+    tx->head[0] = 2u;                    /* proto_ver 2: WIN_AXES = 4 values per row */
     tx->head[1] = h->odr_hz;
     tx->head[2] = h->range_g;
     tx->head[3] = h->n_samples;
@@ -123,7 +123,7 @@ bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h)
     return true;
 }
 
-bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[3])
+bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[WIN_AXES])
 {
     if ((tx == NULL) || (m == NULL) || (buf == NULL) || (tx->kind != K_IDLE)) {
         return false;
@@ -143,7 +143,7 @@ bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*
     return true;
 }
 
-bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[3])
+bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[WIN_AXES])
 {
     if ((tx == NULL) || (s == NULL) || (tx->kind != K_IDLE)) {
         return false;
@@ -236,9 +236,9 @@ static uint8_t frame_byte(const c2_tx_t *tx)
     }
     idx = (uint16_t)(idx - hl);
     e = (uint16_t)(idx >> 1);            /* int16 element index */
-    row = (uint16_t)(e / 3u);
-    col = (uint16_t)(e - (uint16_t)(row * 3u));
-    v = ((const int16_t (*)[3])tx->src)[row][col];
+    row = (uint16_t)(e / WIN_AXES);
+    col = (uint16_t)(e - (uint16_t)(row * WIN_AXES));
+    v = ((const int16_t (*)[WIN_AXES])tx->src)[row][col];
     /* Low byte first; int16_t -> uint16_t is modulo 2^16, the two's complement bits. */
     return ((idx & 1u) == 0u) ? (uint8_t)((uint16_t)v & 0xFFu) : (uint8_t)(((uint16_t)v >> 8) & 0xFFu);
 }

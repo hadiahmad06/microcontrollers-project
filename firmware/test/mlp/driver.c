@@ -22,7 +22,7 @@
 #define REQ_SEED 0x9E3779B9u
 
 /* the API dimensions must be the real ones (compile-time check, no _Static_assert in C99) */
-typedef char drv_sa_features[(MLP_N_FEATURES == 60u) ? 1 : -1];
+typedef char drv_sa_features[(MLP_N_FEATURES == 80u) ? 1 : -1];
 typedef char drv_sa_hidden[(MLP_N_HIDDEN == 16u) ? 1 : -1];
 typedef char drv_sa_classes[(MLP_N_CLASSES == 9u) ? 1 : -1];
 

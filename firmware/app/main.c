@@ -32,7 +32,7 @@
 #include "display.h"
 
 #ifndef APP_MODE
-#define APP_MODE 0
+#define APP_MODE 1
 #endif
 
 #if (APP_MODE == 0) || (APP_MODE == 1)
@@ -61,6 +61,8 @@
 #define CAL_SHOW_MS 1000U
 /** RUN / RECORD: re-send the matrix picture this often (ms). */
 #define REFRESH_MS 200U
+/** RUN / RECORD: blank the matrix this long (ms) after a gesture icon appears (battery). */
+#define ICON_HOLD_MS 2000U
 
 /** WS2812 wire bytes for one frame (display_render output). */
 static uint8_t s_wire[DISPLAY_BYTES];
@@ -108,14 +110,15 @@ static void draw_hold_still(void)
 /**
  * RUN and RECORD: start the library (100 Hz, +-4 g: must match the model), show "hold still" for CAL_SHOW_MS, then
  * show the icon of every classified window. Blinks 2 (no sensor) or 3 (config differs from the model) on failure.
- * The matrix is re-sent every REFRESH_MS, so a frame corrupted on the wire (marginal LED supply) heals itself.
+ * Each icon is blanked ICON_HOLD_MS after it appears. The matrix is re-sent every REFRESH_MS, so a frame corrupted on the wire (marginal LED supply) heals itself.
  * @param stream true = RECORD (raw C2 stream on; the icon is skipped rather than block the stream)
  */
 static void run_gestures(bool stream)
 {
     uint16_t t0;
     uint16_t refresh_ms;
-    bool cal_shown = true;
+    uint16_t hold_ms = CAL_SHOW_MS;        /* how long the current picture stays before it is blanked */
+    bool cal_shown = true;                 /* true while a picture (hold-still or icon) waits to be blanked */
     int8_t rc = gesture_init(100U, 4U);
     if (rc == -2) {
         board_error_blink(2);
@@ -143,10 +146,12 @@ static void run_gestures(bool stream)
                     /* wait for the WS2812 gap */
                 }
             }
-            cal_shown = false;
+            cal_shown = (id != GESTURE_NONE);   /* blank NONE needs no timer */
+            hold_ms = ICON_HOLD_MS;
+            t0 = board_millis();
         }
-        if (cal_shown && ((uint16_t)(board_millis() - t0) >= CAL_SHOW_MS)) {
-            display_clear();               /* calibration over: blank the matrix */
+        if (cal_shown && ((uint16_t)(board_millis() - t0) >= hold_ms)) {
+            display_clear();               /* hold time over: blank the matrix */
             if (show_frame()) {
                 cal_shown = false;
             }

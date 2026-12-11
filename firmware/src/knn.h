@@ -3,8 +3,8 @@
  * @file knn.h
  * @brief k-NN template store for learned gestures (ticket 3.6; contracts C5.2, C7).
  *
- * Templates are int8 x8 vectors of KNN_DIM (60) values, GESTURE_TEMPLATES_PER_CLASS per learned
- * class, GESTURE_MAX_LEARNED classes (4 x 5 x 60 B = 1200 B). RAM only; knn_export()/knn_import()
+ * Templates are int8 x8 vectors of KNN_DIM (80) values, GESTURE_TEMPLATES_PER_CLASS per learned
+ * class, GESTURE_MAX_LEARNED classes (4 x 5 x 80 B = 1600 B). RAM only; knn_export()/knn_import()
  * move the store as a flat blob. Distance is L1. No float, no malloc, no blocking.
  *
  * Confidence idea: Lowe, "Distinctive Image Features from Scale-Invariant Keypoints", IJCV 2004
@@ -18,7 +18,7 @@
 #include <stdbool.h>
 #include "gesture_ids.h"
 
-#define KNN_DIM 60u
+#define KNN_DIM 80u
 #define KNN_BLOB_VERSION 1u
 #define KNN_BLOB_SIZE (4u + (GESTURE_MAX_LEARNED * 2u) + \
                        (GESTURE_MAX_LEARNED * GESTURE_TEMPLATES_PER_CLASS * KNN_DIM) + 2u)
@@ -63,7 +63,7 @@ uint8_t knn_total(void);
 uint16_t knn_radius(uint8_t class_id);
 
 /**
- * L1 distance of two int8 vectors of KNN_DIM values (max 60*254 = 15240, fits uint16_t).
+ * L1 distance of two int8 vectors of KNN_DIM values (max 80*254 = 20320, fits uint16_t).
  * @param a first vector
  * @param b second vector
  * @return sum of |a[i] - b[i]|

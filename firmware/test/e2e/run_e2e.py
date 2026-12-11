@@ -32,6 +32,10 @@ sys.path.insert(0, os.environ.get("TOOLS_DIR", os.path.join(HERE, "..", "..", ".
 import features_ref  # noqa: E402
 import infer_ref  # noqa: E402
 
+AXES = features_ref.AXES              # values per sample row: F, L, U, W (4; spec C1.3 2026-12-10)
+FEAT = features_ref.FEAT_COUNT        # features / x8 entries per window (20 per axis = 80)
+assert (AXES, FEAT) == (4, 80)         # the C driver asserts the same through FEAT_AXES / FEAT_COUNT
+
 M32 = 0xFFFFFFFF
 SCENARIOS = [(0, 0), (1, 1), (1, 5), (3, 3), (4, 5), (3, 2), (4, 1)]   # (classes, templates each)
 RT_SCEN = 4
@@ -42,6 +46,10 @@ STAGES = ["plan", "model", "feat", "x8", "logits", "top1", "margin", "knn", "fin
 DOP_RESET, DOP_LEARN, DOP_QUERY, DOP_RT = 0, 1, 2, 3
 N_POOL = 2000                # windows in the per-model search pool (directed plan, balancing)
 FAILS = []
+# noise amplitudes of the noisy template copies searched for boundaries; denser than the 60-feature suite had (22 levels):
+# with 80 features d1 grows faster with noise, so coarse levels jumped over the k-NN radius
+NZ_LEVELS = (2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 96, 112,
+             128, 160, 192, 250)
 
 
 def report(ok, name, detail=""):
@@ -81,7 +89,7 @@ def clamp12(v):
 
 
 def rest_orientation(r):
-    """Mirror of rest_orientation() in C. Args: r: Rng. Returns: list of 3 per-axis offsets."""
+    """Mirror of rest_orientation() in C (accel axes F, L, U only). Args: r: Rng. Returns: list of 3 per-axis offsets."""
     w = [r.rnd(1025) for _ in range(3)]
     total = sum(w)
     if total == 0:
@@ -96,11 +104,11 @@ def rest_orientation(r):
 
 def gen_base(r):
     """Mirror of gen_base() in C (rest x3, burst x2, extreme, uniform). Args: r: Rng (advanced).
-    Returns: window as 150 lists [x, y, z], values in [-2048, 2047]."""
+    Returns: window as 150 lists of AXES values [F, L, U, W], in [-2048, 2047]; W rests at 0."""
     kind = r.rnd(7)
-    g, na, start, ln, amp, sub = [0, 0, 0], 0, 0, 0, 0, 0
+    g, na, start, ln, amp, sub = [0] * AXES, 0, 0, 0, 0, 0
     if kind <= 4:
-        g = rest_orientation(r)
+        g = rest_orientation(r) + [0] * (AXES - 3)
         na = 1 + r.rnd(24)
     if kind in (3, 4):
         start = r.rnd(100)
@@ -111,7 +119,7 @@ def gen_base(r):
     out = []
     for i in range(150):
         row = []
-        for a in range(3):
+        for a in range(AXES):
             if kind <= 4:
                 v = g[a] + r.rnd(2 * na + 1) - na
                 if kind >= 3 and start <= i < start + ln:
@@ -134,7 +142,7 @@ def gen_base(r):
 
 def apply_noise(win, nz, r):
     """Mirror of apply_noise() in C: v += rnd(2*nz+1) - nz per sample (sample-major), clamped.
-    Args: win: window; nz: amplitude > 0; r: Rng (advanced 450 times). Returns: new window."""
+    Args: win: window; nz: amplitude > 0; r: Rng (advanced 150 * AXES = 600 times). Returns: new window."""
     return [[clamp12(v + r.rnd(2 * nz + 1) - nz) for v in row] for row in win]
 
 
@@ -150,7 +158,7 @@ def window_checksum(win):
 def desc(base, nz=0, nzs=1, patches=()):
     """Window descriptor of a directed step. Args: base: nonzero uint32 gen_base() seed state;
     nz: noise amplitude (0 = none); nzs: nonzero noise seed state; patches: up to 3 pairs
-    (sample * 3 + axis, delta). Returns: dict."""
+    (sample * AXES + axis, delta). Returns: dict."""
     assert base != 0 and nzs != 0 and len(patches) <= 3
     return dict(base=base, nz=nz, nzs=nzs, patches=tuple(patches))
 
@@ -161,7 +169,7 @@ def make_window(d):
     if d["nz"]:
         win = apply_noise(win, d["nz"], Rng(d["nzs"]))
     for pos, dl in d["patches"]:
-        i, a = divmod(pos, 3)
+        i, a = divmod(pos, AXES)
         win[i][a] = clamp12(win[i][a] + dl)
     return win
 
@@ -211,14 +219,14 @@ def store_crc(store):
     """CRC trailer knn_export() must produce for a store (blob layout of knn.h: header, per class
     [count, next slot], templates class-major / slot-major, unused slots 0). Args: store: {class id:
     [x8, ...]} with at most 5 templates per class. Returns: int (low byte first on the wire)."""
-    blob = [1, 4, 5, 60]
+    blob = [1, 4, 5, FEAT]
     for c in range(4):
         n = len(store.get(LEARNED_BASE + c, []))
         blob += [n, n % 5]
     for c in range(4):
         tpls = store.get(LEARNED_BASE + c, [])
         for s in range(5):
-            blob += [v & 0xFF for v in (tpls[s] if s < len(tpls) else [0] * 60)]
+            blob += [v & 0xFF for v in (tpls[s] if s < len(tpls) else [0] * FEAT)]
     return crc16_ibm3740(blob)
 
 
@@ -361,8 +369,9 @@ class Planner:
             for _round in range(3 - len(d0["patches"])):     # greedy: add the best single patch, up to 3
                 best = None
                 for _t in range(ntrial):
-                    dl = self.rng.rnd(801) - 400
-                    d = desc(cur["base"], cur["nz"], cur["nzs"], cur["patches"] + ((self.rng.rnd(450), dl or 1),))
+                    w = (2000, 1000, 400, 150, 50)[self.rng.rnd(5)]    # mixed step sizes: with 80 features distances of 600+ need big patches, exact hits finer ones
+                    dl = self.rng.rnd(2 * w + 1) - w
+                    d = desc(cur["base"], cur["nz"], cur["nzs"], cur["patches"] + ((self.rng.rnd(150 * AXES), dl or 1),))
                     ev = evaluate(make_window(d), self.m)
                     k2, fin2 = query_result(ev, store, self.m, minc)
                     if k2 is None:
@@ -385,13 +394,13 @@ class Planner:
         for e in self.pool:
             out.append((self.of(e), e, infer_ref.knn_query(e["x8"], store)))
         for d0 in tpl:
-            for nz in (2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 80, 96, 128, 192, 250):
+            for nz in NZ_LEVELS:
                 for _ in range(2):
                     d = desc(d0["base"], nz, self.rng.next())
                     ev = evaluate(make_window(d), self.m)
                     out.append((d, ev, infer_ref.knn_query(ev["x8"], store)))
             for _ in range(16):     # a few large single-sample changes: distances between the noise steps
-                pats = tuple((self.rng.rnd(450), self.rng.rnd(4001) - 2000 or 1) for _ in range(1 + self.rng.rnd(3)))
+                pats = tuple((self.rng.rnd(150 * AXES), self.rng.rnd(4001) - 2000 or 1) for _ in range(1 + self.rng.rnd(3)))
                 d = desc(d0["base"], d0["nz"], d0["nzs"], pats)
                 ev = evaluate(make_window(d), self.m)
                 out.append((d, ev, infer_ref.knn_query(ev["x8"], store)))
@@ -448,7 +457,15 @@ class Planner:
     def plan_radius(self):
         """d1 == radius and d1 == radius + 1 with a weak MLP (so the override is decisive); a round
         trip between learning and querying. Returns: None."""
-        base_e = self.pool[7]
+        # Template base: a weak pool entry (noisy copies of a weak window stay weak, so the override, and with it d1 vs
+        # radius, is decisive for them) that has another weak pool entry at an x8 distance close to the minimum radius
+        # (600). Noise and sample patches move a window by only ~100 in L1, whereas with 80 features random windows are
+        # ~1000 apart, so the target distance has to exist in the pool.
+        rows = [e for e in self.pool[:600] if weak(e, None, 0)]
+        xs = np.array([e["x8"] for e in rows], dtype=np.int32)
+        dist = np.abs(xs[:, None, :] - xs[None, :, :]).sum(axis=2)
+        dist[dist == 0] = 1 << 20
+        base_e = rows[int(np.argmin(np.abs(dist - 600).min(axis=1)))]
         tpl = [self.of(base_e), desc(base_e["base"], nz=2, nzs=0x1234567), desc(base_e["base"], nz=3, nzs=0x7654321)]
         others = self.far_templates(2, skip=(base_e["base"],))
         self.start()
@@ -633,9 +650,10 @@ def parse_c(text):
                 win.setdefault(int(t[1]), {}).update(tag=t[2], scn=int(t[3]), minc=int(t[4]), cs=int(t[5], 16))
             elif t[0] == "F":
                 d = win.setdefault(int(t[1]), {}).setdefault("feat", {})
-                d[int(t[2])] = [s16(v) for v in t[3:]]
+                d[int(t[2])] = [s16(v) for v in t[3:]]       # one line per axis, 20 features
             elif t[0] == "X":
-                win.setdefault(int(t[1]), {})["x8"] = [s8(v) for v in t[2:]]
+                d = win.setdefault(int(t[1]), {}).setdefault("x8", {})
+                d[int(t[2])] = [s8(v) for v in t[3:]]        # two halves of FEAT / 2 entries
             elif t[0] == "G":
                 w = win.setdefault(int(t[1]), {})
                 w["top1"], w["margin"] = int(t[2]), s32(t[3])
@@ -657,8 +675,10 @@ def parse_c(text):
         except (ValueError, IndexError):
             junk.append(line)
     for w in win.values():
-        if "feat" in w and set(w["feat"]) == {0, 1}:
-            w["feat"] = w["feat"][0] + w["feat"][1]
+        if "feat" in w and set(w["feat"]) == set(range(AXES)):
+            w["feat"] = [v for a in range(AXES) for v in w["feat"][a]]
+        if "x8" in w and set(w["x8"]) == {0, 1}:
+            w["x8"] = w["x8"][0] + w["x8"][1]
     return win, rts, bs, done, minfo, junk
 
 
@@ -725,7 +745,7 @@ def calib_windows(r, n):
 
 def balance_bias(net, x8, tie, iters=300):
     """Adjust the float output biases so every class is the top1 equally often on x8 (3.8R F-03).
-    Args: net: dict W1, b1, W2, b2, K (b2 modified); x8: float array [n, 60]; tie: if True classes 3
+    Args: net: dict W1, b1, W2, b2, K (b2 modified); x8: float array [n, FEAT]; tie: if True classes 3
     and 5 share row and bias (a deliberate logit tie); iters: iterations. Returns: None."""
     h = np.maximum((x8 / net["K"]) @ net["W1"].T + net["b1"], 0.0)
     for it in range(iters):
@@ -774,7 +794,7 @@ def export_model(m, mdir, tools, tie):
     reseeds, best, shift = 0, None, 6
     for attempt in range(40):
         rng = np.random.default_rng(1000 * m + attempt)
-        net = dict(W1=rng.normal(0, 0.6, (16, 60)), b1=rng.normal(0, 0.3, 16),
+        net = dict(W1=rng.normal(0, 0.6, (16, FEAT)), b1=rng.normal(0, 0.3, 16),
                    W2=rng.normal(0, 1.0, (9, 16)), b2=rng.normal(0, 0.3, 9), K=127.0)
         if tie:
             net["W2"][5] = net["W2"][3]
@@ -854,6 +874,7 @@ def main():
     ap.add_argument("--models", type=int, default=4)
     ap.add_argument("--nper-host", type=int, default=300)
     ap.add_argument("--nper-sim", type=int, default=60)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     tools = os.environ.get("TOOLS_DIR", os.path.join(HERE, "..", "..", "..", "tools"))
     hits = {"host": {n: [] for n, _ in BOUNDARIES}, "sim16": {n: [] for n, _ in BOUNDARIES}}
@@ -873,7 +894,7 @@ def main():
         report(ncls >= 7 and share <= 0.4, "m%d model spread (>= 7 top1 classes, no class > 40%%)" % m)
         report(not missing, "m%d directed windows found" % m, "missing: %s" % missing if missing else "")
         drecs, drts, dbs = expected_steps(mod, steps)
-        for kind, nper in (("host", a.nper_host), ("avr", a.nper_sim)):
+        for kind, nper in (("host", a.nper_host),) + (() if a.no_sim16 else (("avr", a.nper_sim),)):
             tgt = "host" if kind == "host" else "sim16"
             label = "m%d/%s" % (m, tgt)
             seed = (0xC0FFEE if kind == "host" else 0x5151) + 97 * m + a.seed
@@ -918,7 +939,7 @@ def main():
         print("  %-46s %-24s %-24s" % (n, "%d = %s" % (sum(sh), "+".join(map(str, sh))),
                                         "%d = %s" % (sum(ss), "+".join(map(str, ss)))))
     for n, _ in BOUNDARIES:
-        report(sum(hits["host"][n]) > 0 and sum(hits["sim16"][n]) > 0, "coverage: %s" % n,
+        report(sum(hits["host"][n]) > 0 and (a.no_sim16 or sum(hits["sim16"][n]) > 0), "coverage: %s" % n,
                "host %d sim16 %d" % (sum(hits["host"][n]), sum(hits["sim16"][n])))
     print("windows: host %d (%d queries), sim16 %d (%d queries)" % (tot["host"][0], tot["host"][1],
                                                                     tot["sim16"][0], tot["sim16"][1]))

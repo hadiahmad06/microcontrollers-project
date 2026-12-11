@@ -55,18 +55,35 @@ static uint32_t rnd(void)
 }
 
 /**
- * Build the sample for stream index n; x and y carry the index, z mixes it. Mirrors oracle.sample.
+ * Build the sample for stream index n; x and y carry the index, z and w mix it. Mirrors oracle.sample.
  *
  * @param n Stream index.
- * @param s Receives the 3 axis values (all within [-2048, 2047]).
+ * @param s Receives the WIN_AXES (4) values (all within [-2048, 2047]).
  * @return None.
  */
-static void make_sample(uint32_t n, int16_t s[3])
+static void make_sample(uint32_t n, int16_t s[WIN_AXES])
 {
     uint32_t z = ((n * 37u) ^ (n >> 5)) & 0xFFFu;
     s[0] = (int16_t)((int32_t)(n & 0xFFFu) - 2048);
     s[1] = (int16_t)((int32_t)((n >> 12) & 0xFFFu) - 2048);
     s[2] = (int16_t)((int32_t)z - 2048);
+    s[3] = (int16_t)((int32_t)((((n * 91u) ^ (n >> 3)) & 0xFFFu)) - 2048);
+}
+
+/**
+ * Print one sample as "<sep>v0,v1,..,v(WIN_AXES-1)" (no newline).
+ *
+ * @param sep Separator character printed first.
+ * @param r   The sample.
+ * @return None.
+ */
+static void print_row(char sep, const int16_t r[WIN_AXES])
+{
+    uint8_t a;
+    printf("%c", sep);
+    for (a = 0u; a < WIN_AXES; a++) {
+        printf(a == 0u ? "%d" : ",%d", (int)r[a]);
+    }
 }
 
 /**
@@ -81,9 +98,9 @@ static void report(char op, int16_t ret)
 {
     capture_stats_t cs;
     capture_state_t st = capture_state();
-    int16_t (*b)[3];
+    int16_t (*b)[WIN_AXES];
     uint32_t sum = 0u;
-    uint8_t i;
+    uint8_t i, a;
     bool entry;
 
     capture_stats(&cs);
@@ -102,22 +119,28 @@ static void report(char op, int16_t ret)
         }
         b = capture_buffer();
         for (i = 0u; i < CAPTURE_LEN; i++) {
-            sum = sum * 31u + (uint32_t)(uint16_t)b[i][0];
-            sum = sum * 31u + (uint32_t)(uint16_t)b[i][1];
-            sum = sum * 31u + (uint32_t)(uint16_t)b[i][2];
+            for (a = 0u; a < WIN_AXES; a++) {
+                sum = sum * 31u + (uint32_t)(uint16_t)b[i][a];
+            }
         }
         printf("W %lu\n", (unsigned long)sum);
         if (entry || op != 'P') {
-            printf("F %d,%d,%d %d,%d,%d %d,%d,%d\n", (int)b[0][0], (int)b[0][1], (int)b[0][2],
-                   (int)b[1][0], (int)b[1][1], (int)b[1][2], (int)b[2][0], (int)b[2][1], (int)b[2][2]);
-            printf("L %d,%d,%d %d,%d,%d %d,%d,%d\n", (int)b[147][0], (int)b[147][1], (int)b[147][2],
-                   (int)b[148][0], (int)b[148][1], (int)b[148][2], (int)b[149][0], (int)b[149][1],
-                   (int)b[149][2]);
+            printf("F");
+            for (i = 0u; i < 3u; i++) {
+                print_row(' ', b[i]);
+            }
+            printf("\nL");
+            for (i = 147u; i < 150u; i++) {
+                print_row(' ', b[i]);
+            }
+            printf("\n");
         }
         if ((g_dump == 1u && (entry || op != 'P')) ||
             (g_dump == 2u && entry && (g_entries % 8u) == 0u)) {
             for (i = 0u; i < CAPTURE_LEN; i++) {
-                printf("B %d %d,%d,%d\n", (int)i, (int)b[i][0], (int)b[i][1], (int)b[i][2]);
+                printf("B %d", (int)i);
+                print_row(' ', b[i]);
+                printf("\n");
             }
         }
     }
@@ -132,7 +155,7 @@ static void report(char op, int16_t ret)
  */
 static void ev(char op)
 {
-    int16_t s[3];
+    int16_t s[WIN_AXES];
     int16_t ret = -1;
 
     switch (op) {

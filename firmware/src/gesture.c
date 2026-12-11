@@ -25,9 +25,9 @@
  * imu_fusion and frame, and the trigger, capture, features and the C2 stream all see {F, L, U} accel (frame.h) in the
  * old {X, Y, Z} slots. The double tap still sees the raw wand-frame accel. Samples during the gyro calibration
  * (IMU_CAL_SKIP + IMU_CAL_N = 84 samples, ~0.85 s after gesture_init: hold the wand still) reach only the tap detector.
- * Twist gate (2026-12-10): the gyro rate about the tip (wand X) is summed over each window; a window the model calls
- * TWIST is only accepted if the roll angle swept (highest minus lowest running angle) reaches GESTURE_TWIST_MIN_Q15
- * (40 deg). Otherwise the model's best other class is used. Stops noise and bumps from showing as twist.
+ * Window rows (2026-12-10): {F, L, U, W}. W is the gyro rate about the tip (wand X, bias removed) / 16, clamped to
+ * [-2048, 2047]: 2.05 counts per deg/s. It is a model input, so twist is learned from rotation, not inferred from
+ * acceleration. The trigger and the tap detector still see acceleration only.
  * Build option -DGESTURE_NO_FRAME=1: the old accel-only wand-frame path (host test suites that script raw samples).
  *
  * C99, fixed-width types, no float, no malloc, no blocking.
@@ -44,6 +44,9 @@
 #include "capture.h"
 #include "trigger.h"
 #include "features.h"
+#if FEAT_AXES != WIN_AXES
+#error "features and capture must agree on the window width (C1.3)"
+#endif
 #include "mlp.h"
 #include "knn.h"
 #include "classify.h"
@@ -57,9 +60,6 @@
 #define GESTURE_HELLO_MS    2000u  /* HELLO beacon period while streaming (C2) */
 #define GESTURE_BOOT_LEN    25u    /* "GM_MODEL_HASH=0x" + 8 hex digits + '\n' */
 #define GESTURE_CHUNK_ROWS  16u    /* rows per SAMPLES frame (bring-up) */
-#ifndef GESTURE_TWIST_MIN_Q15
-#define GESTURE_TWIST_MIN_Q15 22872 /* twist gate: 40 deg of roll about the tip, Q15 rad (0.698 x 32768) */
-#endif
 
 /* Flag bits in fl. */
 #define F_INIT      0x01u  /* gesture_init succeeded */
@@ -83,12 +83,6 @@ static char              txt[GESTURE_BOOT_LEN + 1u]; /* ASCII line in flight (bo
 #ifndef GESTURE_NO_FRAME
 static imu_t             imu;               /* gyro-stabilised gravity (C8) */
 static frame_t           frm;               /* gravity-aligned frame (C8) */
-static int16_t           roll_d;            /* this sample's roll about the tip, Q15 rad (twist gate) */
-#ifndef GESTURE_BRINGUP_SAMPLES
-static int32_t           roll_cum;          /* running roll angle since the window opened, Q15 rad */
-static int32_t           roll_lo;           /* lowest running roll angle in the window */
-static int32_t           roll_hi;           /* highest running roll angle in the window */
-#endif
 #endif
 #ifndef GESTURE_BRINGUP_SAMPLES
 static trigger_t         trg;               /* motion trigger (module state) */
@@ -198,7 +192,7 @@ static void handle_overrun(void)
  * @param ctx drain_ctx_t of the current drain
  * @return None.
  */
-static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
+static void process(const int16_t s[WIN_AXES], const int16_t raw[3], void *ctx)
 {
     drain_ctx_t *d = (drain_ctx_t *)ctx;
     bool t;
@@ -216,21 +210,9 @@ static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
     if (s == NULL) {
         return;
     }
-    t = trigger_feed(&trg, s);
-#ifndef GESTURE_NO_FRAME
-    if (capture_state() == CAPTURE_CAPTURING) {   /* twist gate: this sample belongs to the open window */
-        roll_cum += (int32_t)roll_d;
-        if (roll_cum < roll_lo) { roll_lo = roll_cum; }
-        if (roll_cum > roll_hi) { roll_hi = roll_cum; }
-    }
-#endif
+    t = trigger_feed(&trg, s);           /* reads s[0..2]: the trigger sees acceleration only */
     opened = capture_push(s, t);
     if (opened) {
-#ifndef GESTURE_NO_FRAME
-        roll_cum = 0;                    /* twist gate: the angle counts from the trigger sample */
-        roll_lo = 0;
-        roll_hi = 0;
-#endif
         win_events = 0u;
         fl = (uint8_t)(fl & (uint8_t)~F_CLASSIFED);
     }
@@ -251,7 +233,7 @@ static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
  * @param i buffer number 0 or 1
  * @return first row of the buffer
  */
-static int16_t (*chunk_buf(uint8_t i))[3]
+static int16_t (*chunk_buf(uint8_t i))[WIN_AXES]
 {
     return capture_buffer() + (i != 0u ? GESTURE_CHUNK_ROWS : 0u);
 }
@@ -265,10 +247,11 @@ static int16_t (*chunk_buf(uint8_t i))[3]
  * @param ctx drain_ctx_t of the current drain
  * @return None.
  */
-static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
+static void process(const int16_t s[WIN_AXES], const int16_t raw[3], void *ctx)
 {
     drain_ctx_t *d = (drain_ctx_t *)ctx;
-    int16_t (*row)[3];
+    int16_t (*row)[WIN_AXES];
+    uint8_t a;
     if ((d->ovr != 0u) && !d->handled) {
         d->handled = true;
         bu_ovr_total++;
@@ -289,9 +272,9 @@ static void process(const int16_t s[3], const int16_t raw[3], void *ctx)
         return;
     }
     row = chunk_buf(bu_cur) + bu_fill;
-    (*row)[0] = s[0];
-    (*row)[1] = s[1];
-    (*row)[2] = s[2];
+    for (a = 0u; a < WIN_AXES; a++) {
+        (*row)[a] = s[a];
+    }
     bu_fill++;
     if (bu_fill >= GESTURE_CHUNK_ROWS) {
         bu_full = (uint8_t)(bu_full | (uint8_t)(1u << bu_cur));
@@ -329,7 +312,8 @@ static void format_ovr_line(uint16_t n)
 
 #ifdef GESTURE_NO_FRAME
 /**
- * mpu6050_drain callback (accel-only build): the wand-frame sample feeds both the pipeline and the tap detector.
+ * mpu6050_drain callback (accel-only build): the wand-frame sample feeds both the pipeline (W = 0: no gyro) and the
+ * tap detector.
  *
  * @param s   sample X, Y, Z
  * @param ctx drain_ctx_t of the current drain
@@ -337,12 +321,17 @@ static void format_ovr_line(uint16_t n)
  */
 static void on_sample(const int16_t s[3], void *ctx)
 {
-    process(s, s, ctx);
+    int16_t row[WIN_AXES];
+    row[0] = s[0];
+    row[1] = s[1];
+    row[2] = s[2];
+    row[3] = 0;
+    process(row, s, ctx);
 }
 #else
 /**
- * mpu6050_drain_imu callback (C8): fusion, then the gravity-aligned frame; the {F, L, U} sample feeds the pipeline,
- * the raw accel the tap detector. While the fusion calibrates the gyro bias only the tap detector runs.
+ * mpu6050_drain_imu callback (C8): fusion, then the gravity-aligned frame; the {F, L, U, W} sample feeds the
+ * pipeline, the raw accel the tap detector. While the fusion calibrates the gyro bias only the tap detector runs.
  *
  * @param a   accel, wand frame, counts (512/g)
  * @param g   raw gyro, wand frame, counts (32.8 per deg/s)
@@ -352,11 +341,16 @@ static void on_sample(const int16_t s[3], void *ctx)
 static void on_imu(const int16_t a[3], const int16_t g[3], void *ctx)
 {
     imu_out_t io;
-    int16_t s[3];
+    int16_t s[WIN_AXES];
     if (imu_feed(&imu, a, g, &io)) {
-        int32_t wc = (int32_t)g[0] - (int32_t)imu.bias[0];
-        roll_d = (int16_t)((wc * 1429) / 8192);   /* imu_fusion step 2: |wc| <= 65535 -> |roll_d| <= 11431 */
-        frame_feed(&frm, &imu, &io, a, g, s);
+        int32_t w = ((int32_t)g[0] - (int32_t)imu.bias[0]) / 16;   /* tip rate, C '/' truncates; |w| <= 4096 */
+        if (w > 2047) {
+            w = 2047;
+        } else if (w < -2048) {
+            w = -2048;
+        }
+        frame_feed(&frm, &imu, &io, a, g, s);   /* writes s[0..2] = {F, L, U} */
+        s[3] = (int16_t)w;
         process(s, a, ctx);
     } else {
         process(NULL, a, ctx);
@@ -410,8 +404,8 @@ static void tx_service(uint16_t now)
 #ifndef GESTURE_BRINGUP_SAMPLES
     if (!c2_tx_busy(&tx)) {
         if ((fl & F_WIN_PEND) != 0u) {
-            /* explicit cast: C99 -pedantic has no implicit int16_t (*)[3] -> const int16_t (*)[3] (T-c2txR F1) */
-            if (c2_tx_start_window(&tx, &win_meta, (const int16_t (*)[3])capture_buffer())) {
+            /* explicit cast: C99 -pedantic has no implicit int16_t (*)[N] -> const int16_t (*)[N] (T-c2txR F1) */
+            if (c2_tx_start_window(&tx, &win_meta, (const int16_t (*)[WIN_AXES])capture_buffer())) {
                 fl = (uint8_t)(fl & (uint8_t)~F_WIN_PEND);
             }
         } else if (hello_due(now)) {
@@ -429,7 +423,7 @@ static void tx_service(uint16_t now)
             start_hello(now);
         } else if ((bu_full & (uint8_t)(1u << bu_send)) != 0u) {
             /* explicit cast, same reason (T-c2txR F1) */
-            if (c2_tx_start_samples(&tx, (const int16_t (*)[3])chunk_buf(bu_send))) {
+            if (c2_tx_start_samples(&tx, (const int16_t (*)[WIN_AXES])chunk_buf(bu_send))) {
                 bu_sending = 1u;
             }
         }
@@ -563,20 +557,6 @@ int8_t gesture_classify(uint8_t *confidence)
     mlp_model_info(&info);
     features_extract(capture_buffer(), feat);
     top1 = mlp_forward(feat, x8_last, logits, &margin);
-#ifndef GESTURE_NO_FRAME
-    if ((top1 == (uint8_t)GESTURE_TWIST) && ((roll_hi - roll_lo) < (int32_t)GESTURE_TWIST_MIN_Q15)) {
-        /* twist gate: not enough roll about the tip. Push twist to the bottom and take the best other class. */
-        uint8_t c;
-        int32_t lo = logits[0];
-        for (c = 1u; c < (uint8_t)MLP_N_CLASSES; c++) {
-            if ((c != (uint8_t)GESTURE_TWIST) && (logits[c] < lo)) {
-                lo = logits[c];
-            }
-        }
-        logits[GESTURE_TWIST] = lo;
-        top1 = mlp_top2(logits, &margin);
-    }
-#endif
     fl = (uint8_t)(fl | F_X8 | F_CLASSIFED);
     have = knn_query(x8_last, &kr);
     id = classify_decide(top1, margin, info.conf_shift, have ? &kr : NULL, min_conf, &conf);
