@@ -1,7 +1,7 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file mlp.h
- * @brief Integer-only MLP inference (60 -> 16 -> 9) per docs/agent/hadi/proposals/C4_model_header.md.
+ * @brief Integer-only MLP inference (80 -> 16 -> 9) per docs/agent/hadi/proposals/C4_model_header.md.
  *
  * int8 x int8 -> int32 dense layers, requantisation + ReLU, argmax. No float, no int64, no malloc.
  * The model constants come from the generated gesture_model.h, which only mlp.c includes.
@@ -11,7 +11,7 @@
 
 #include <stdint.h>
 
-#define MLP_N_FEATURES 60u
+#define MLP_N_FEATURES 80u
 #define MLP_N_HIDDEN   16u
 #define MLP_N_CLASSES   9u
 

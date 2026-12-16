@@ -2,7 +2,7 @@
 /**
  * @file mpu6050.h
  * @brief MPU6050 accelerometer driver over an I2C HAL (ticket MPU-1; contracts C0, C1, C6.1), plus an accel + gyro
- *        variant for bench test mode 5 (ticket MPU-3, docs/agent/hadi/briefs/MODE5_spec.md).
+ *        variant used by the gesture pipeline (ticket MPU-3, docs/agent/hadi/briefs/MODE5_spec.md; CONTRACTS C8).
  *
  * 100 Hz sample rate (DLPF 44 Hz), +/-4 g, gyro in standby, accelerometer-only 1024-byte FIFO,
  * INT pin pulses on a FIFO overflow. Samples are reduced to 12 bits (>> 4): 512 counts per g (C1.1).
@@ -27,7 +27,7 @@
 /** Receives one sample in wand frame, int16 in [-2048, 2047] (C1.1). ctx is passed through. */
 typedef void (*mpu6050_sample_cb)(const int16_t s[3], void *ctx);
 
-/** Receives one accel + gyro sample in wand frame (APP_MODE 5 only, MODE5_spec.md section 1). a: accel as for
+/** Receives one accel + gyro sample in wand frame (gesture pipeline and FRAME VIEW, MODE5_spec.md section 1). a: accel as for
  *  mpu6050_sample_cb (512 counts/g). g: raw gyro int16, 32.8 counts per deg/s (+/-1000 deg/s), remapped with the
  *  same axis table (a negated -32768 is clamped to 32767). ctx is passed through. */
 typedef void (*mpu6050_imu_cb)(const int16_t a[3], const int16_t g[3], void *ctx);
@@ -44,7 +44,7 @@ typedef void (*mpu6050_imu_cb)(const int16_t a[3], const int16_t g[3], void *ctx
 int8_t mpu6050_init(const board_axes_t *axes);
 
 /**
- * Like mpu6050_init, but with the gyroscopes on (bench test mode 5 only; CONTRACTS.md C0 exception, MODE5_spec.md
+ * Like mpu6050_init, but with the gyroscopes on (gesture pipeline since CONTRACTS.md C0/C8 2026-12-08; MODE5_spec.md
  * section 1): PWR_MGMT_1 = 0x09 (PLL on the X gyro), PWR_MGMT_2 = 0x00, GYRO_CONFIG = 0x10 (+/-1000 deg/s),
  * FIFO_EN = 0x78 (12-byte accel + gyro records). Read the FIFO with mpu6050_drain_imu after this.
  * @param axes as for mpu6050_init

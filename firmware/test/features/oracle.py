@@ -1,7 +1,7 @@
 # [AI-GENERATED: Claude Code]
 """oracle.py - independent oracle for contract C3 (features), written from the spec only.
 
-Spec (energy mode = isqrt): for axis a in 0..2 and segment s in 0..9 (samples 15s..15s+14):
+Spec (energy mode = isqrt): for axis a in 0..3 (F, L, U, W; 4 axes, FEATURES_VERSION 2) and segment s in 0..9 (samples 15s..15s+14):
     sum = sum of x; mean = trunc_div(sum, 15); SS = sum((x - mean)^2); energy = isqrt(SS)
     out[20a + 2s] = mean; out[20a + 2s + 1] = energy.
 Also holds the window generators (xorshift32 + fixed edge windows) that MUST match
@@ -15,6 +15,8 @@ SUMS = [-1, -14, -15, -16, -29, -30, -31, 1, 14, 15, 16, 29, 30, 31]
 N_EDGE_FIXED = 7
 N_EDGE = N_EDGE_FIXED + len(SS_TABLE) + len(SUMS)
 LO, HI = -2048, 2047
+AXES = 4                    # F, L, U, W (spec C1.3 / C3 v2)
+FEAT_COUNT = 20 * AXES      # 80
 
 
 def tdiv(a, b):
@@ -30,16 +32,16 @@ def tdiv(a, b):
 
 
 def expected(window):
-    """Compute the 60 features of one window.
+    """Compute the FEAT_COUNT (80) features of one window.
 
     Args:
-        window: 150 rows of 3 ints, each in [-2048, 2047].
+        window: 150 rows of AXES (4) ints, each in [-2048, 2047].
     Returns:
-        list of 60 ints, index 20*axis + 2*seg + k (k=0 mean, k=1 energy).
+        list of FEAT_COUNT ints, index 20*axis + 2*seg + k (k=0 mean, k=1 energy).
     """
     assert len(window) == 150
-    out = [0] * 60
-    for a in range(3):
+    out = [0] * FEAT_COUNT
+    for a in range(AXES):
         for s in range(10):
             seg = [window[15 * s + j][a] for j in range(15)]
             assert all(LO <= v <= HI for v in seg)
@@ -74,13 +76,13 @@ def edge_window(e):
     Args:
         e: 0 .. N_EDGE-1.
     Returns:
-        150 x 3 list of ints.
+        150 x AXES list of ints.
     """
     nt = len(SS_TABLE)
     w = []
     for i in range(150):
         row = []
-        for a in range(3):
+        for a in range(AXES):
             j, s = i % 15, i // 15
             if e == 0:
                 v = -2048
@@ -93,7 +95,7 @@ def edge_window(e):
             elif e == 4:
                 v = 2047 if j % 2 == 0 else -2048
             elif e == 5:
-                v = (-2048, 2047, 0)[a]
+                v = (-2048, 2047, 0, 1)[a]
             elif e == 6:
                 v = ((i * 37 + a * 101) % 4096) - 2048
             elif e < N_EDGE_FIXED + nt:
@@ -112,7 +114,7 @@ def random_window(rng, w):
     Args:
         rng: Rng instance, advanced in place. w: window number (mode = w % 4).
     Returns:
-        150 x 3 list of ints.
+        150 x AXES list of ints.
     """
     mode = w & 3
     c = 0
@@ -121,7 +123,7 @@ def random_window(rng, w):
     win = []
     for _ in range(150):
         row = []
-        for _a in range(3):
+        for _a in range(AXES):
             r = rng.next()
             if mode == 0:
                 v = ((r >> 8) & 0xFFF) - 2048

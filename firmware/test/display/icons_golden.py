@@ -13,13 +13,13 @@ Format: id -> (8 bitmap bytes as 16 hex digits, byte 0 = top row, bit 7 = leftmo
 GOLDEN = {
     -1: ("3C66060C18180018", (255, 128, 0)),     # UNKNOWN: question mark, orange
     0: ("0000000000000000", (0, 0, 0)),          # NONE: blank
-    1: ("1018FEFFFE181000", (255, 0, 0)),        # SWIPE_RIGHT: arrow right, red
-    2: ("08187FFF7F180800", (0, 0, 255)),        # SWIPE_LEFT: arrow left, blue
-    3: ("183C7EFF18181818", (0, 255, 0)),        # RAISE: arrow up, green
-    4: ("18181818FF7E3C18", (255, 255, 0)),      # PUSH_DOWN: arrow down, yellow
-    5: ("3C42878281423C00", (0, 255, 255)),      # CIRCLE_CW, cyan
-    6: ("3C42E14181423C00", (255, 0, 255)),      # CIRCLE_CCW, magenta
-    7: ("FF7E3C18183C7EFF", (255, 255, 255)),    # TWIST: hourglass, white
+    1: ("000402FFFF020400", (255, 0, 0)),        # SWIPE_RIGHT: arrow right, red
+    2: ("002040FFFF402000", (0, 0, 255)),        # SWIPE_LEFT: arrow left, blue
+    3: ("183C5A1818181818", (0, 255, 0)),        # RAISE: arrow up, green
+    4: ("18181818185A3C18", (255, 255, 0)),      # PUSH_DOWN: arrow down, yellow
+    5: ("1038504242423C00", (0, 255, 255)),      # CIRCLE_CW, cyan
+    6: ("081C0A4242423C00", (255, 0, 255)),      # CIRCLE_CCW, magenta
+    7: ("00003C18183C0000", (255, 255, 255)),    # TWIST: hourglass, white
     8: ("3C4299A5A599423C", (255, 64, 64)),      # THRUST: target, salmon
     9: ("1838181818187E00", (160, 0, 255)),      # learned slot 1: digit 1, purple
     10: ("3C66060C18307E00", (160, 0, 255)),     # learned slot 2: digit 2

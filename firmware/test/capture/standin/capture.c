@@ -6,8 +6,8 @@
 #include <string.h>
 #include "capture.h"
 
-static int16_t s_buf[CAPTURE_LEN][3];
-static int16_t s_ring[CAPTURE_RING][3];
+static int16_t s_buf[CAPTURE_LEN][WIN_AXES];
+static int16_t s_ring[CAPTURE_RING][WIN_AXES];
 static uint8_t s_head;       /* index of the next ring slot to write */
 static uint8_t s_count;      /* samples in the ring, 0..16 */
 static uint8_t s_fill;       /* samples in the buffer while CAPTURING */
@@ -61,7 +61,7 @@ static void start_window(void)
     s_state = CAPTURE_CAPTURING;
 }
 
-bool capture_push(const int16_t s[3], bool trigger)
+bool capture_push(const int16_t s[WIN_AXES], bool trigger)
 {
     uint8_t before = s_count;
     bool opened = false;
@@ -117,7 +117,7 @@ capture_state_t capture_state(void)
     return s_state;
 }
 
-int16_t (*capture_buffer(void))[3]
+int16_t (*capture_buffer(void))[WIN_AXES]
 {
     return s_buf;
 }

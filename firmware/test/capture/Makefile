@@ -11,11 +11,16 @@ NHOST ?= 1500
 NSIM  ?= 150
 IMPL_SRC := $(IMPL_DIR)/capture.c
 IMPL_HDR := $(wildcard $(IMPL_DIR)/*.h)
-.PHONY: test clean
+.PHONY: test host clean
 test: build/test_capture_host build/test_capture_avr.elf
 	$(PY) run_tests.py --host build/test_capture_host --elf build/test_capture_avr.elf \
 	    --sim16 $(SIM16_RUN) --seed $(SEED) --nhost $(NHOST) --nsim $(NSIM)
 # the directed scripts live in oracle.py only; the C driver includes them generated
+# host half only (no avr-gcc/simavr): `make host`
+host: build/test_capture_host
+	$(PY) run_tests.py --host build/test_capture_host --elf none --sim16 none --no-sim16 \
+	    --seed $(SEED) --nhost $(NHOST)
+
 build/scripts.h: oracle.py
 	@mkdir -p build
 	$(PY) oracle.py --emit-header > $@

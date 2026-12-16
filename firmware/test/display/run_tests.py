@@ -265,6 +265,7 @@ def main():
     ap.add_argument("--no-golden", action="store_true",
                     help="skip the icon identity test (only for the spec stand-in, which has other icons)")
     ap.add_argument("--sim-timeout", type=int, default=600)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     ok = True
     first = True
@@ -275,8 +276,9 @@ def main():
         elf = os.path.join(a.build, "test_display_%s_avr.elf" % name)
         ok = check(name + "/host", [host, str(a.seed), str(a.nhost)], cfg, a.seed, a.nhost, 600, first, not a.no_golden) and ok
         first = False
-        ok = check(name + "/sim16", [a.sim16, elf, str(a.sim_timeout)], cfg, a.seed, a.nsim,
-                   a.sim_timeout + 30, False, not a.no_golden) and ok
+        if not a.no_sim16:
+            ok = check(name + "/sim16", [a.sim16, elf, str(a.sim_timeout)], cfg, a.seed, a.nsim,
+                       a.sim_timeout + 30, False, not a.no_golden) and ok
     if ok:
         print("display suite PASS")
         return 0

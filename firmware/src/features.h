@@ -11,12 +11,12 @@
 
 #include <stdint.h>
 
-#define FEATURES_VERSION  1u    /* C3 feature-definition version; must equal GM_FEATURE_VERSION (C4) */
+#define FEATURES_VERSION  2u    /* C3 feature-definition version; must equal GM_FEATURE_VERSION (C4). 2 = 4 axes */
 #define FEAT_WINDOW_LEN   150   /* samples per window (1.5 s at 100 Hz)  */
-#define FEAT_AXES         3     /* X, Y, Z                               */
+#define FEAT_AXES         4     /* F, L, U, W (must equal WIN_AXES)     */
 #define FEAT_SEG_LEN      15    /* samples per segment                   */
 #define FEAT_SEGMENTS     10    /* segments per window                   */
-#define FEAT_COUNT        60    /* output features                       */
+#define FEAT_COUNT        80    /* output features                       */
 
 /**
  * @brief Non-negative flag of a feature (B3): odd index = energy (always >= 0), even = mean (signed).
@@ -26,7 +26,7 @@
 #define FEAT_IS_NONNEG(i) ((((unsigned)(i)) & 1u) != 0u)
 
 /**
- * Extract the 60 integer features from one capture window.
+ * Extract the FEAT_COUNT (80) integer features from one capture window.
  *
  * For each axis a (0=X,1=Y,2=Z) and segment s (0..9, samples 15*s..15*s+14):
  *   out[20*a + 2*s]     = mean   = trunc_toward_zero(sum(x) / 15)     in [-2048, 2047]
@@ -36,12 +36,12 @@
  *            value MUST be in [-2048, 2047] (contract C1, no clamp here); behaviour
  *            outside that range is undefined (the int16 sum may overflow). The
  *            parameter is deliberately NOT const-qualified (C3-D7): xc16-gcc 2.10 warns
- *            "incompatible pointer type" when a plain int16_t[150][3] is passed to a
- *            const int16_t (*)[3] parameter. The function never writes to x.
- * @param out Output array of 60 int16_t features, every element written.
+ *            "incompatible pointer type" when a plain int16_t[150][4] is passed to a
+ *            const int16_t (*)[4] parameter. The function never writes to x.
+ * @param out Output array of FEAT_COUNT int16_t features, every element written.
  * @return    None.
  */
-void features_extract(int16_t (*x)[3], int16_t out[60]);
+void features_extract(int16_t (*x)[FEAT_AXES], int16_t out[FEAT_COUNT]);
 
 /**
  * Exact integer square root, floor(sqrt(n)), digit-by-digit (no multiply, no divide).

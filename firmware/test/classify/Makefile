@@ -10,10 +10,15 @@ NHOST ?= 2000
 NSIM  ?= 100
 IMPL_SRC := $(IMPL_DIR)/knn.c $(IMPL_DIR)/classify.c
 IMPL_HDR := $(wildcard $(IMPL_DIR)/*.h)
-.PHONY: test clean
+.PHONY: test host clean
 test: build/test_classify_host build/test_classify_avr.elf
 	$(PY) run_tests.py --host build/test_classify_host --elf build/test_classify_avr.elf \
 	    --sim16 $(SIM16_RUN) --seed $(SEED) --nhost $(NHOST) --nsim $(NSIM)
+# host half only (no avr-gcc/simavr): `make host`
+host: build/test_classify_host
+	$(PY) run_tests.py --host build/test_classify_host --elf none --sim16 none --no-sim16 \
+	    --seed $(SEED) --nhost $(NHOST)
+
 build/test_classify_host: test_classify.c $(IMPL_SRC) $(IMPL_HDR) $(SIM16_SRC) $(SIM16_DIR)/sim16.h
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) -o $@ test_classify.c $(IMPL_SRC) $(SIM16_SRC)

@@ -96,6 +96,11 @@ Modes 2 and 3 re-initialise the MPU6050 after 300 ms without samples. Modes 0 (g
 `gesture.c`, which has no watchdog: if the sensor browns out and resets to sleep, the pipeline stops silently until a
 power cycle. Same as it was with the LIS3DH. Add one to `gesture_poll` (contract change C1/C5) or leave it?
 
+### Q10. ANSWERED 2026-12-08 (Hadi overruled, implemented as CONTRACTS C8). Gyro in the gesture pipeline: gravity-aligned frame?
+Proposal `proposals/C8_gravity_frame.md`: use the gyro + `imu_fusion` to rotate each window into an up / forward / left
+frame (facing direction ignored, flat vs upright circles distinguished). Changes C0, C1 (and C3, C4, C7 for option B).
+Decisions C8-D1..D4. Team question.
+
 ## Hardware / bench (only you or the team can answer)
 - (2026-12-02) The LIS3DH items below are obsolete after the MPU6050 swap; the MPU6050 bench list is TODO.md T-4.
 - CLICK_THS bit 7 (LIR_Click) read-back: `lis3dh_init` reads back every config write; if bit 7 of CLICK_THS (0xB0) does

@@ -5,7 +5,7 @@
 #define MLP_H
 #include <stdint.h>
 
-#define MLP_N_FEATURES 60u
+#define MLP_N_FEATURES 80u
 #define MLP_N_HIDDEN   16u
 #define MLP_N_CLASSES   9u
 

@@ -109,9 +109,13 @@ def main():
     ap.add_argument("--nhost", type=int, default=1500)
     ap.add_argument("--nsim", type=int, default=150)
     ap.add_argument("--sim-timeout", type=int, default=900)
+    ap.add_argument("--no-sim16", action="store_true", help="host half only (no avr-gcc/simavr)")
     a = ap.parse_args()
     ok = check("host", [a.host, str(a.seed), str(a.nhost)], a.seed, a.nhost, 900)
-    ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed, a.nsim, a.sim_timeout + 30) and ok
+    if a.no_sim16:
+        print("SKIP sim16 half (--no-sim16)")
+    else:
+        ok = check("sim16", [a.sim16, a.elf, str(a.sim_timeout)], a.seed, a.nsim, a.sim_timeout + 30) and ok
     if ok:
         print("capture suite PASS")
         return 0

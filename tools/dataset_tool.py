@@ -3,7 +3,7 @@
 """Dataset tool: inspect, merge, prune, relabel and export training .npz files (ticket W2-4).
 
 WORKING ASSUMPTION: open_questions Q1 (C2 as proposed), not decided.
-Format: tools/README.md "Dataset format" (windows int16 [N,150,3], labels uint8 [N], optional subject/session,
+Format: tools/README.md "Dataset format" (windows int16 [N,150,AXES], labels uint8 [N], optional subject/session,
 optional scalar synthetic) plus the recorder's extra per-window arrays.
 
 Usage:
@@ -27,6 +27,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gesture_labels import LABELS, parse_label  # noqa: E402
 
+AXES = 4   # values per window row (F, L, U, W); = features_ref.AXES
+
 N_CLASSES = len(LABELS)
 MIN_PER_LABEL = 20
 
@@ -36,7 +38,7 @@ class Fatal(Exception):
 
 
 def peak_l1(w):
-    """Peak L1 deviation of a window [150,3] from its first sample (max over samples of sum over axes of |s - s[0]|)."""
+    """Peak L1 deviation of a window [150,AXES] from its first sample (max over samples of sum over axes of |s - s[0]|)."""
     a = np.asarray(w, dtype=np.int32)
     return int(np.abs(a - a[0]).sum(axis=1).max())
 
@@ -60,8 +62,8 @@ def load(path):
         if k not in d:
             raise Fatal("%s: missing array '%s'" % (path, k))
     w, y = d["windows"], d["labels"]
-    if w.dtype != np.int16 or w.ndim != 3 or w.shape[1:] != (150, 3):
-        raise Fatal("%s: windows must be int16 [N,150,3], got %s %s" % (path, w.dtype, w.shape))
+    if w.dtype != np.int16 or w.ndim != 3 or w.shape[1:] != (150, AXES):
+        raise Fatal("%s: windows must be int16 [N,150,AXES], got %s %s" % (path, w.dtype, w.shape))
     n = len(w)
     if y.ndim != 1 or len(y) != n or y.dtype.kind not in "iu":
         raise Fatal("%s: labels must be an integer vector of length N=%d" % (path, n))
@@ -212,7 +214,7 @@ def cmd_relabel(a):
 
 
 def cmd_csv(a):
-    """csv: export one row per sample (window,label,label_name,subject,session,t,x,y,z)."""
+    """csv: export one row per sample (window,label,label_name,subject,session,t,f,l,u,w)."""
     check_out(a.out, [a.file])
     d = load(a.file)
     n = len(d["windows"])
@@ -222,12 +224,12 @@ def cmd_csv(a):
     fd, tmp = tempfile.mkstemp(prefix=".csv_", suffix=".tmp", dir=dirn)
     try:
         with os.fdopen(fd, "w", newline="") as f:
-            f.write("window,label,label_name,subject,session,t,x,y,z\n")
+            f.write("window,label,label_name,subject,session,t,f,l,u,w\n")
             for i in range(n):
                 lab = int(d["labels"][i])
                 head = "%d,%d,%s,%d,%d" % (i, lab, LABELS[lab], sub[i], ses[i])
-                for t, (x, y, z) in enumerate(d["windows"][i].tolist()):
-                    f.write("%s,%d,%d,%d,%d\n" % (head, t, x, y, z))
+                for t, row in enumerate(d["windows"][i].tolist()):
+                    f.write("%s,%d,%s\n" % (head, t, ",".join("%d" % v for v in row)))
         os.replace(tmp, a.out)
     except BaseException:
         if os.path.exists(tmp):
@@ -255,7 +257,7 @@ def _selftest():
             return subprocess.run([sys.executable, me] + list(args), capture_output=True, text=True)
 
         def mk(name, n, sub, ses, extra=True, syn=0):
-            d = {"windows": rng.integers(-2048, 2048, size=(n, 150, 3)).astype(np.int16),
+            d = {"windows": rng.integers(-2048, 2048, size=(n, 150, AXES)).astype(np.int16),
                  "labels": (np.arange(n) % 9).astype(np.uint8), "subject": np.full(n, sub, np.uint8),
                  "session": np.full(n, ses, np.uint16), "synthetic": np.uint8(syn)}
             if extra:
@@ -269,7 +271,7 @@ def _selftest():
         r = run("merge", "--out", P("m.npz"), P("a.npz"), P("b.npz"))
         check(r.returncode == 0 and "window_id" in r.stderr, "merge rc/warn %s" % r.stderr)
         m = np.load(P("m.npz"))
-        check(m["windows"].shape == (27, 150, 3) and m["windows"].dtype == np.int16 and int(m["synthetic"]) == 1
+        check(m["windows"].shape == (27, 150, AXES) and m["windows"].dtype == np.int16 and int(m["synthetic"]) == 1
               and "window_id" not in m.files and m["session"].dtype == np.uint16, "merge content")
         check(json.loads(str(m["meta"]))["merged_from"][1]["n"] == 9, "merge meta")
         mk("c.npz", 9, 0, 1)
@@ -286,9 +288,9 @@ def _selftest():
         check(r.returncode == 0 and rr["labels"][3] == 2 and rr["labels"][7] == 2 and rr["labels"][4] == a["labels"][4], "relabel")
         r = run("csv", "--out", P("o.csv"), P("b.npz"))
         lines = open(P("o.csv")).read().splitlines()
-        check(r.returncode == 0 and len(lines) == 1 + 9 * 150 and lines[0] == "window,label,label_name,subject,session,t,x,y,z"
+        check(r.returncode == 0 and len(lines) == 1 + 9 * 150 and lines[0] == "window,label,label_name,subject,session,t,f,l,u,w"
               and lines[1].startswith("0,0,none,0,1,0,"), "csv")
-        bad = dict(windows=np.full((2, 150, 3), 3000, np.int16), labels=np.zeros(2, np.uint8))
+        bad = dict(windows=np.full((2, 150, AXES), 3000, np.int16), labels=np.zeros(2, np.uint8))
         np.savez(P("bad.npz"), **bad)
         r = run("info", P("bad.npz"))
         check(r.returncode == 2 and "bad.npz" in r.stderr, "validation")

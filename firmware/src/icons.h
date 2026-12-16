@@ -29,6 +29,29 @@ const uint8_t *icon_bitmap(int8_t id);
 void icon_color(int8_t id, uint8_t rgb[3]);
 
 /**
+ * Draw a circle icon (CIRCLE_CW / CIRCLE_CCW) turned k x 22.5 degrees clockwise: the ring itself never moves, only
+ * the bright head with its full arrowhead, the fade and the gap travel round it. Clears the framebuffer first.
+ * @param id GESTURE_CIRCLE_CW or GESTURE_CIRCLE_CCW (any other id draws the clockwise icon in that id's colour)
+ * @param k  turn 0..15 (taken modulo 16)
+ * @return nothing.
+ */
+void icon_draw_circle(int8_t id, uint8_t k);
+
+/**
+ * Upright direction of an arrow icon.
+ * @param id as icon_bitmap().
+ * @return 0 (up), 2 (right), 4 (down) or 6 (left) in 45-degree steps clockwise from up; -1 if id is not an arrow
+ */
+int8_t icon_arrow_dir(int8_t id);
+
+/**
+ * The thin arrow bitmap for one of 8 directions (crisp at the diagonals, unlike a turned bitmap).
+ * @param dir 0..7 = dir x 45 degrees clockwise from up (taken modulo 8)
+ * @return pointer to 8 bitmap bytes in flash, same layout as icon_bitmap()
+ */
+const uint8_t *icon_arrow8(uint8_t dir);
+
+/**
  * Draws the icon for id onto the framebuffer (display_draw_bitmap with its colour).
  * @param id as icon_bitmap().
  * @return nothing.

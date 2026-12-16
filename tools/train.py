@@ -1,5 +1,5 @@
 # [AI-GENERATED: Claude Code]
-"""Train the 60-16-9 gesture MLP on a windows dataset and export it (tickets W2-2, W2-2F; contracts C0/C3/C4/C5).
+"""Train the 80-16-9 gesture MLP on a windows dataset and export it (tickets W2-2, W2-2F; contracts C0/C3/C4/C5).
 
 Pipeline: dataset .npz -> features (tools/features_ref.py) -> train / validation / test split ->
 per-feature normalisation from TRAIN features only (export_model.py norm) -> x8 =
@@ -188,6 +188,8 @@ def augment_windows(windows, aug, seed):
     """Make the augmented copies of a set of windows (R3, train set only).
 
     Args: windows (int16 [n,150,3]); aug (dict from parse_augment); seed (int, the run seed).
+    NOTE (2026-12-10): windows are now in the gravity-aligned frame {F, L, U, W} (C8), which already cancels grip
+    roll, so roll > 0 mixes L and U and is not physical; use gain only. Kept for the selftest and old data.
     Each copy of a window is rotated about the wand X axis (the tip axis, grip roll, C1.3 frame) by
     an angle uniform in [-roll, +roll] degrees and multiplied by a gain uniform in
     [1 - gain/100, 1 + gain/100]; the result is rounded half away from zero, clipped to
@@ -212,12 +214,12 @@ def augment_windows(windows, aug, seed):
 
 
 def compute_features(windows, cache_path=None):
-    """Compute the 60 C3 features of every window with features_ref, with an on-disk cache.
+    """Compute the 80 C3 features of every window with features_ref, with an on-disk cache.
 
     Args: windows (int16 [N,150,3]); cache_path (str or None). The cache is a .npy next to a
     .sha1 file holding the hash of the windows AND features_ref.FEATURES_VERSION (W2-2R L1), reused
     only if the hash matches.
-    Returns: int32 ndarray [N,60].
+    Returns: int32 ndarray [N,80].
     """
     h = hashlib.sha1(np.ascontiguousarray(windows).tobytes())
     h.update(b"|FEATURES_VERSION=%d" % features_ref.FEATURES_VERSION)
@@ -351,8 +353,8 @@ def missing_class_warnings(labels, parts):
 
 # ----------------------------------------------------------------------------- float MLP
 def init_net(hidden, rng):
-    """He-initialised 60-hidden-9 net. Args: hidden (int); rng (numpy Generator).
-    Returns: dict W1 [hidden,60], b1, W2 [9,hidden], b2 (float64)."""
+    """He-initialised 80-hidden-9 net. Args: hidden (int); rng (numpy Generator).
+    Returns: dict W1 [hidden,80], b1, W2 [9,hidden], b2 (float64)."""
     return {"W1": rng.normal(0, np.sqrt(2.0 / N_FEATURES), (hidden, N_FEATURES)),
             "b1": np.zeros(hidden),
             "W2": rng.normal(0, np.sqrt(2.0 / hidden), (N_CLASSES, hidden)),
@@ -360,7 +362,7 @@ def init_net(hidden, rng):
 
 
 def float_logits(net, X):
-    """Float forward pass. Args: net (dict W1,b1,W2,b2); X (float [n,60], i.e. x8 / K).
+    """Float forward pass. Args: net (dict W1,b1,W2,b2); X (float [n,80], i.e. x8 / K).
     Returns: float [n,9] logits."""
     return np.maximum(X @ net["W1"].T + net["b1"], 0.0) @ net["W2"].T + net["b2"]
 
@@ -369,7 +371,7 @@ def train_epoch(net, opt, X, y, rng, lr, batch=32, wd=1e-4):
     """One epoch of minibatch Adam on softmax cross-entropy (in place).
 
     Args: net (dict, updated); opt (dict of Adam moments, updated; start with {});
-    X (float [n,60]); y (int [n]); rng (Generator, shuffles); lr (float); batch (int); wd (float L2
+    X (float [n,80]); y (int [n]); rng (Generator, shuffles); lr (float); batch (int); wd (float L2
     on the weights). Returns: mean training loss (float).
     """
     n = len(y)
@@ -432,7 +434,7 @@ def load_model(path):
 def integer_eval(model, feats, labels):
     """Score a parsed header model on raw features with infer_ref.forward (the integer path).
 
-    Args: model (dict from infer_ref.load_header); feats (int [n,60]); labels (int [n]).
+    Args: model (dict from infer_ref.load_header); feats (int [n,80]); labels (int [n]).
     Returns: dict with pred (int ndarray), margin (int ndarray), acc (float), correct (int).
     """
     pred, margin = [], []
@@ -489,7 +491,7 @@ def evaluate_set(model, net, k, nm, feats, labels, subjects=None):
     """Score one set with the final header (integer path) plus float diagnostics.
 
     Args: model (dict from load_model); net (dict, float weights of the same checkpoint); k (float,
-    the K the net was trained with); nm (dict GM_IN_OFF / GM_IN_SH from norm.json); feats (int [n,60]
+    the K the net was trained with); nm (dict GM_IN_OFF / GM_IN_SH from norm.json); feats (int [n,80]
     raw features); labels (int [n]); subjects (int [n] or None: adds per_subject, a dict
     subject -> [n, correct] on the integer path). Returns: dict of counts and rates (JSON-serialisable): n,
     int_correct, int_acc, int_ci (Wilson 95 %), float_correct, float_acc, agree_count, agreement,
@@ -554,8 +556,8 @@ def _write_report_md(path, rep):
          "Data: `%s` (%d windows: %d train / %d validation / %d test), %s, seed %d, split seed %d." % (
              rep["data"], rep["n_total"], rep["n_train"], rep["n_val"], rep["n_test"], rep["split_note"],
              rep["seed"], rep["split_seed"]),
-         "Network 60-%d-9, K = %g, lr %g, batch %d, weight decay %g, best candidate at epoch %d (of %d run)." % (
-             rep["hidden"], rep["k"], rep["lr"], rep["batch"], rep["weight_decay"], rep["best_epoch"], rep["epochs_run"]), ""]
+         "Network %d-%d-9, K = %g, lr %g, batch %d, weight decay %g, best candidate at epoch %d (of %d run)." % (
+             N_FEATURES, rep["hidden"], rep["k"], rep["lr"], rep["batch"], rep["weight_decay"], rep["best_epoch"], rep["epochs_run"]), ""]
     if rep.get("files"):
         L += ["Input files: " + "; ".join("`%s` (N = %d)" % (f, n) for f, n in rep["files"]) + ".", ""]
     aug = rep.get("augment")
@@ -940,7 +942,7 @@ def _selftest():
             print("FAIL parse_augment defaults")
             return 1
         w0 = d["windows"][:20].copy()
-        w0[0, 0] = (2047, -2048, 2047)
+        w0[0, 0] = (2047, -2048, 2047, -2048)
         a1, s1 = augment_windows(w0, aug, 4)
         a2, _ = augment_windows(w0, aug, 4)
         a3, _ = augment_windows(w0, aug, 5)

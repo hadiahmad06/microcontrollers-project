@@ -25,8 +25,6 @@ Things we agreed to fix later. Big fixes, not blockers for bench testing.
   - Training data: the MPU6050 is noisier (400 vs 220 µg/√Hz) and filters differently; re-record a check set
     before trusting a model trained on LIS3DH recordings.
   - Run the sim16 halves of `test/mpu6050`, `test/tap`, `test/gesture` on Linux (no avr-gcc/simavr on the Mac).
-  - Mode 5 (sprint 9, default APP_MODE since 2026-12-02): hold still until the white centre goes; green dot must roll
-    downhill like mode 3 (it shares LED_SWAP_XY / FLIP flags); a push must make the red dot point the way you push;
-    spin flat on the table: the cyan pixel should stay pointed at the room, else set `MODE5_HEADING_REVERSE 1`.
-    Check the UART shows six numbers at 100 Hz with gx,gy,gz near 0 at rest (|g| < ~650 = 20 °/s ZRO).
-    Set APP_MODE back to 0 or 3 when done.
+  - (2026-12-08) Modes are now 0 RUN, 1 RECORD, 2 FRAME VIEW. Bench check of mode 2: hold still until the white
+    centre goes; a horizontal push makes the red dot point the way you push, whichever way you face (turn around and
+    repeat); pushing up lights the border green, down blue. If the dot goes the wrong way, fix LED_FLIP_X / LED_FLIP_Y.

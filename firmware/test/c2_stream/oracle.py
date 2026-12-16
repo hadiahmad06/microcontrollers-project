@@ -6,7 +6,7 @@ Written from the SPEC only (docs/agent/hadi/briefs/T-c2tx_spec.md X1-X2 plus the
 W2-4_spec.md S6 and the S7 decoder). It imports nothing from tools/ or from the spike. It holds
 
   * crc16()  : its own bitwise CRC-16/IBM-3740 (poly 0x1021, init 0xFFFF, check 0x29B1),
-  * frame()  : the S6 byte layout (HELLO 18 B, WINDOW 922 B, SAMPLES 107 B),
+  * frame()  : the S6 byte layout (HELLO 18 B, WINDOW 1222 B, SAMPLES 139 B as of proto_ver 2 / 4 axes),
   * decode() : its own byte-at-a-time decoder (S7 rules: sync, known TYPE with its single LEN, CRC),
   * Replay   : the model of the sender plus the mirror of test_c2_stream.c (same op executor, same
                output format); it returns the expected output lines per scenario,
@@ -29,7 +29,12 @@ import sys
 
 M32 = 0xFFFFFFFF
 PUMP_MAX = 32
-KNOWN = {0x01: 10, 0x02: 914, 0x04: 99}
+AXES = 4                      # int16 values per sample row (WIN_AXES, C1.3 2026-12-10)
+PROTO_VER = 2                 # HELLO proto_ver byte (4-axis rows)
+LEN_HELLO = 10
+LEN_WINDOW = 14 + 150 * AXES * 2     # 1214
+LEN_SAMPLES = 3 + 16 * AXES * 2      # 131
+KNOWN = {0x01: LEN_HELLO, 0x02: LEN_WINDOW, 0x04: LEN_SAMPLES}
 EXT = [0x8000, 0x7FFF, 0xFFFF, 0x0000, 0x0001, 0x00FF, 0x0100, 0xFF00, 0x7F80, 0x8080, 0x0080, 0xFF7F]
 PAT = [0x0080, 0x8000, 0x00FF, 0xFF00, 0x7F00, 0x0001, 0xFFFF, 0x0180]
 CYCLE = [32, 1, 31, 33, 255, 5, 0, 17, 2]
@@ -79,7 +84,7 @@ def s16(v):
 
 def fill(k, rows):
     """Window/sample buffer content for a fill kind (see module doc); flat list of int16."""
-    n = rows * 3
+    n = rows * AXES
     if k >= 0:
         r = Rng(((k + 1) * 0x9E3779B1) & M32)
         return [s16(r.next() >> 8) for _ in range(n)]
@@ -157,7 +162,7 @@ def decode(stream):
 def _tables():
     """Return (hello table, meta table, text table). Deterministic."""
     r = Rng(0xC2C2C2C2)
-    hello = [dict(odr=100, rng=4, n=150, pre=15, fv=1, h=0xDEADBEEF),
+    hello = [dict(odr=100, rng=4, n=150, pre=15, fv=2, h=0xDEADBEEF),
              dict(odr=255, rng=255, n=255, pre=255, fv=255, h=0xFFFFFFFF),
              dict(odr=0, rng=0, n=0, pre=0, fv=0, h=0),
              dict(odr=50, rng=2, n=150, pre=15, fv=7, h=0x01020304)]
@@ -192,18 +197,18 @@ def text_ok(t):
 
 
 def hello_payload(h):
-    """HELLO payload (S6 item 6): proto_ver 1, odr, range, n_samples, pre_trig, feature_ver, hash."""
-    return bytes([1, h["odr"], h["rng"], h["n"], h["pre"], h["fv"]]) + le(h["h"], 4)
+    """HELLO payload (S6 item 6): proto_ver PROTO_VER (2), odr, range, n_samples, pre_trig, feature_ver, hash."""
+    return bytes([PROTO_VER, h["odr"], h["rng"], h["n"], h["pre"], h["fv"]]) + le(h["h"], 4)
 
 
 def window_payload(wid, m, flat):
-    """WINDOW payload (S6 item 5): 14 metadata bytes then 450 int16."""
+    """WINDOW payload (S6 item 5): 14 metadata bytes then 150 x AXES int16 (600)."""
     return (le(wid, 2) + bytes([150, m["t"]]) + le(m["o"], 2) + le(m["h"], 4)
             + bytes([m["fl"], m["c"] & 255, m["cf"], m["ev"]]) + samples_bytes(flat))
 
 
 def samples_payload(chunk, flat):
-    """SAMPLES payload (S6 item 10): chunk u16, n = 16, 16 x 3 int16."""
+    """SAMPLES payload (S6 item 10): chunk u16, n = 16, 16 x AXES int16."""
     return le(chunk, 2) + bytes([16]) + samples_bytes(flat)
 
 
@@ -331,14 +336,14 @@ class Replay:
         w0, c0 = self.wid, self.chunk
         for i in range(n):
             if kind == "H":
-                hdr = bytes([0xA5, 0x5A, 1, 10, 0, (self.seq + i) & 255, 1, self.hello["odr"]])
+                hdr = bytes([0xA5, 0x5A, 1, LEN_HELLO, 0, (self.seq + i) & 255, PROTO_VER, self.hello["odr"]])
                 ln = 18
             elif kind == "W":
-                hdr = bytes([0xA5, 0x5A, 2, 0x92, 3, (self.seq + i) & 255]) + le(w0 + i, 2)
-                ln = 922
+                hdr = bytes([0xA5, 0x5A, 2]) + le(LEN_WINDOW, 2) + bytes([(self.seq + i) & 255]) + le(w0 + i, 2)
+                ln = 8 + LEN_WINDOW
             else:
-                hdr = bytes([0xA5, 0x5A, 4, 99, 0, (self.seq + i) & 255]) + le(c0 + i, 2)
-                ln = 107
+                hdr = bytes([0xA5, 0x5A, 4]) + le(LEN_SAMPLES, 2) + bytes([(self.seq + i) & 255]) + le(c0 + i, 2)
+                ln = 8 + LEN_SAMPLES
             h = fnv_update(h, hdr)
             total += ln
         self.seq = (self.seq + n) & 255

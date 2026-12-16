@@ -17,8 +17,9 @@ static bool s_sent;
 
 void ws2812_init(void)
 {
-    LATBbits.LATB15 = 0;               /* LATB15 = 0: data line idles low (also the WS2812 reset level) */
-    TRISBbits.TRISB15 = 0;             /* TRISB15 = 0: RB15 (pin 26) is an output */
+    LATBbits.LATB5 = 0;                /* LATB5 = 0: data line idles low (also the WS2812 reset level) */
+    ODCBbits.ODB5 = 1;                 /* ODB5 = 1: RB5 open-drain; LAT = 1 releases the line to the 1 kOhm 5 V pull-up */
+    TRISBbits.TRISB5 = 0;              /* TRISB5 = 0: RB5 (pin 14, 5 V tolerant) is an output */
 }
 
 bool ws2812_show(const uint8_t *bytes, uint16_t n)

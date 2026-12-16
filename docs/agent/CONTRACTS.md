@@ -29,13 +29,17 @@ Nothing here has run on the PIC24 yet. Items marked **BENCH** must be confirmed 
 ---
 
 ## C0. Operating point (locked for v1)
-- MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits
-  (C1.1); window **150 samples (1.5 s)**; segment = 15 samples.
+- MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, plus the **gyro at ±1000 °/s** (accel + gyro
+  FIFO, 12-byte records) feeding the gravity-aligned frame of C8; samples reduced to 12 bits (C1.1); window
+  **150 samples (1.5 s)**; segment = 15 samples.
+  - Decided: 2026-12-08 by Hadi (overrule, gyro in the gesture pipeline). Not contested.
+  - Previously: "MPU6050 accelerometer at **100 Hz sample rate (DLPF 44 Hz), ±4 g**, gyro in standby; samples reduced to 12 bits (C1.1); window **150 samples (1.5 s)**; segment = 15 samples." (2026-12-02, Hadi). Overruled 2026-12-08 by Hadi.
   - Decided: 2026-12-02 by Hadi (overrule). Not contested.
   - Previously: "LIS3DH at **100 Hz ODR, ±4 g, high-resolution (12-bit)**; window **150 samples (1.5 s)**; segment = 15 samples." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
-- Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six
-  axes over Bluetooth. The gesture pipeline (modes 0 and 4) keeps the operating point above.
-  - Decided: 2026-12-02 by Hadi. Not contested.
+- App modes (`firmware/app/main.c`): **0 RUN**, **1 RECORD**, **2 FRAME VIEW** (live {F, L, U} view of C8). The bench
+  test modes (LED test, raw accel, level, 6-axis view) were removed.
+  - Decided: 2026-12-08 by Hadi. Not contested.
+  - Previously: "Exception (bench only): `APP_MODE 5` turns the gyro on (accel + gyro FIFO) for a 6-axis test view and streams all six axes over Bluetooth. The gesture pipeline (modes 0 and 4) keeps the operating point above." (2026-12-02, Hadi). Overruled 2026-12-08 by Hadi.
 - MCU PIC24FJ64GA002 at **FCY = 16 MHz** (FRC + PLL assumed; BENCH C-5). Every cycle and ms figure uses 16 MIPS.
 - Revisit only through §5B, and only if bench tests show missed taps (C5 Events, software tap) or ±4 g clipping.
 - Decided: 2026-11-14 by Hadi (B8). Not contested.
@@ -56,6 +60,14 @@ Source: `proposals/C1_capture_buffer.md`. Decided: 2026-11-14 by Hadi. Not conte
    + sign) in `board_axes.h`. Wand frame: **X out of the tip, Y to the left, Z up** (board face-up, held like a TV
    remote), right-handed. A resting axis pointing up reads **+1 g**. Everything downstream, including the UART
    stream, is in wand frame. Verified by the tilt test of C1 §3.3 (BENCH C-8).
+   **Since 2026-12-08 (C8):** the window, the trigger, the features and the UART stream hold the **{F, L, U}**
+   gravity-aligned frame of C8 in the X, Y, Z slots, not the wand frame. The tap detector keeps the wand frame.
+   **Since 2026-12-10:** each window row has a 4th value **W**, the gyro rate about the tip (wand X, bias removed)
+   / 16, clamped to [-2048, 2047] (2.05 counts per °/s). Window 150 × 4 int16 = 1200 B; features 80 (C3 math per
+   axis unchanged, `FEATURES_VERSION` 2); model 80-16-9; kNN dim 80; C2 stream proto_ver 2 (WINDOW LEN 1214,
+   SAMPLES LEN 131). The trigger still sees {F, L, U} only. Recordings made before this are 3-axis and unusable.
+   - Decided: 2026-12-10 by Hadi ("actually fix the twist issue. this gated workaround is buns", choosing the 4th
+     gyro axis offered on 2026-12-10). Not contested.
 4. **FIFO mode.** MPU6050 1024-byte FIFO with accelerometer data only (6 B per sample, about 170 samples = 1.7 s).
    The MPU6050 has no watermark interrupt, so the **main loop drains at least every 50 ms** (about 5 samples), and
    also at once when INT0 fires (MPU6050 INT = FIFO overflow pulse) or the last drain stopped at its bound.
@@ -80,7 +92,7 @@ Source: `proposals/C1_capture_buffer.md`. Decided: 2026-11-14 by Hadi. Not conte
    samples) and reports an overrun, handled like an overflow above.
    - Decided: 2026-12-02 by Hadi (bench: one I2C glitch made every later sample garbage). Not contested.
    - Previously: "OVRN_FIFO seen at drain start, or a missed drain deadline, **while a window is open**: drop the window, increment `capture_overruns`, re-arm after a quiet period. OVRN while idle: count only. I1_OVERRUN is enabled in **CTRL_REG3**." (2026-11-14, Hadi). Overruled 2026-12-02 by Hadi.
-7. **Buffers.** One 900 B buffer. States `IDLE → ARMED → CAPTURING (150 samples) → READY (locked) → release
+7. **Buffers.** One 1200 B buffer (150 × 4 int16 since 2026-12-10; was 900 B). States `IDLE → ARMED → CAPTURING (150 samples) → READY (locked) → release
    → ARMED`. In READY the driver keeps draining into the ring and ignores triggers until release plus a
    refractory time. A gesture made while the buffer is locked is lost (accepted).
 8. **Window length.** Always exactly 150 samples; never zero-padded (zero is not "at rest").
@@ -107,7 +119,7 @@ Fixed already by other contracts: UART1 at 115200 baud (C6.1), sample format and
 Source: `proposals/C3_features.md` (energy option b1). Decided: 2026-11-14 by Hadi. Not contested.
 
 Valid only at the C0 operating point. Input: a C1 window, every value in [-2048, 2047]; outside that range the
-behaviour is undefined (no clamp: C1 guarantees the range). Output: 60 int16.
+behaviour is undefined (no clamp: C1 guarantees the range). Output: 80 int16 (4 axes × 10 segments × 2; was 60).
 ```
 trunc_div(a, b): C99 '/' (truncate toward zero); in Python c_div_trunc
 isqrt(n):        largest r with r*r <= n (digit-by-digit, no multiply, no divide)
@@ -157,7 +169,7 @@ Argmax:   lowest index with the maximum logit; top2 = largest among c != top1, l
 
 ### C4.2 Header format
 Generated by `tools/export_model.py`; `static const` arrays (program memory via PSV), **one includer: `mlp.c`**.
-Row-major, no padding. Macros: `GM_FORMAT_VERSION` (1), `GM_N_FEATURES` (60), `GM_N_HIDDEN` (16),
+Row-major, no padding. Macros: `GM_FORMAT_VERSION` (1), `GM_N_FEATURES` (80; was 60), `GM_N_HIDDEN` (16),
 `GM_N_CLASSES` (9), `GM_ODR_HZ` (100), `GM_RANGE_G` (4), `GM_N_SAMPLES` (150), `GM_FEATURE_VERSION` (1),
 `GM_MODEL_HASH` (CRC-32 IEEE over the little-endian bytes of all arrays, in file order), `GM_CONF_SHIFT`,
 `GM_DEFAULT_REJECT`, `GM_LOGIT_SCALE_Q32`, `GM_STATIC_ASSERT(c, name)` (typedef trick; XC16 v2.10 has no
@@ -287,8 +299,11 @@ except C6.4 (open).
 | 23 (RB12, RP12) | spare (was LIS3DH INT2 until 2026-11-18) |
 | 24 (RB13, RP13) | UART1 TX |
 | 25 (RB14, RP14) | UART1 RX |
-| 26 (RB15) | WS2812 data |
-| 2, 3, 6, 7, 9, 10, 12, 14, 15, 21, 22 | spare (see C6a §3.7 and C6b §7 for bulb candidates) |
+| 14 (RB5) | WS2812 data (open-drain, 1 kΩ pull-up to the matrix 5 V) |
+| 2, 3, 6, 7, 9, 10, 12, 15, 21, 22, 26 | spare (see C6a §3.7 and C6b §7 for bulb candidates) |
+
+- WS2812 data pin: Decided: 2026-12-15 by Hadi. Not contested.
+  - Previously: "26 (RB15) | WS2812 data" and pin 14 spare (layout (a), B1). Overruled 2026-12-15 by Hadi.
 
 ### C6.2 Interrupt priorities (B9)
 UART1 RX = 6, INT0 (MPU6050 FIFO overflow) = 5, timers = 3, everything else ≤ 2. **Nothing at 7.**
@@ -305,10 +320,12 @@ Every ISR only sets flags or moves bytes, budget ≈ 15 µs each, 40 µs total f
   (6) no flash write during a show, an IR frame or a capture window. (7) ≥ 300 µs low after the last chunk.
 - **Brightness:** compile-time per-channel cap 32 plus a software limiter on Σ(R+G+B) so the estimated draw stays
   ≤ 300 mA.
-- **Hardware:** the matrix runs from the **3.3 V** rail, data straight from RB15 through ≈ 330 Ω (no level shifter);
-  500 to 1000 µF across the matrix supply. 3.3 V is below the old WS2812B's tested supply range (4.5 to 5.5 V,
-  C6b), so colours may be dimmer, but DIN now clears VIH (0.7 × 3.3 V = 2.3 V).
-  - Decided: 2026-12-02 by Hadi (overrule; bench: the 5 V matrix froze and showed noise with 3.3 V data). Not contested.
+  - Decided: 2026-12-15 by Hadi (cap back to 32 after a 2026-12-10 drop to 16 that was never written here). Not contested.
+- **Hardware:** WS2812 data on **RB5 (pin 14)**, open-drain (`ODCBbits.ODB5 = 1`), with a **1 kΩ pull-up to the
+  matrix 5 V supply**: LAT = 1 releases the line to ≈ 4.5 V, LAT = 0 pulls it low. RB5 is one of the 5.5 V tolerant
+  pins (PORTB<11:5>); pin 14 is also PGED3/ASDA1, both unused (ICS = PGx1, I2C1SEL = 1). 500 to 1000 µF across the matrix supply.
+  - Decided: 2026-12-15 by Hadi (overrule; bench: 3.3 V push-pull data from RB15 did not clear VIH of the matrix on 5 V). Not contested.
+  - Previously: "the matrix runs from the **3.3 V** rail, data straight from RB15 through ≈ 330 Ω (no level shifter); 500 to 1000 µF across the matrix supply. 3.3 V is below the old WS2812B's tested supply range (4.5 to 5.5 V, C6b), so colours may be dimmer, but DIN now clears VIH (0.7 × 3.3 V = 2.3 V)." (2026-12-02, Hadi). Overruled 2026-12-15 by Hadi.
   - Previously: "74AHCT125-class level shifter, ≈ 330 Ω series resistor, 500 to 1000 µF across the matrix supply; prefer a separate 5 V supply with common ground (BENCH C-12, C-13)." (C6 contract, Hadi). Overruled 2026-12-02 by Hadi.
 - **Part variant:** compile-time `WS2812_T1L_CYCLES` = 9 (old WS2812B) or 10 (V5); use 9 and a ≥ 300 µs reset
   until the part is known (BENCH C-11).
@@ -338,6 +355,31 @@ Source: `proposals/C7_budget.md`. Decided: 2026-11-14 by Hadi. Not contested.
   (C2 pending), I2C 32, app globals 96, bulb/IR 32, C runtime 64 (UNVERIFIED), stack 512 = **3660 B (44.7 %)**.
 
 ---
+
+## C8. Gravity-aligned gesture frame (WP1 → WP3)
+Decided: 2026-12-08 by Hadi ("im superseding the decision", adopting the gyro + gravity-aligned frame). Not contested.
+Implementation: `firmware/src/frame.{h,c}`, bit-exact Python twin `tools/frame_ref.py`, suite `firmware/test/frame`.
+- **Goal:** the compass direction the user faces does not matter; vertical vs horizontal motion and along vs across
+  the tip do (a flat circle differs from an upright one, a thrust from a line), and grip roll does not matter.
+- **Frame, per sample** (Q14 unit vectors in wand frame): **U** = unit of imu_fusion's gyro-stabilised gravity;
+  **F** = forward, turned by the gyro like gravity (`F += F × d`) so it stays fixed in the room while the wand moves,
+  and pulled 1/8 per sample toward the tip direction projected on the ground while the wand is still (every
+  bias-removed gyro axis < 20 °/s and every `lin` axis < 0.2 g); then made perpendicular to U and unit again;
+  **L** = U × F. Output `{a·F, a·L, a·U}` clamped to [-2048, 2047], in the old {X, Y, Z} slots (level wand = old data).
+  Tip near vertical (projection < 0.25): no pull; to start, F = (wand Y projected) × U.
+- **Gyro calibration:** imu_fusion measures the gyro bias over samples 20..83 after `gesture_init` (hold the wand
+  still ~0.85 s after power-on). Until then samples reach only the tap detector (no trigger, no window).
+- **Known limit:** imu_fusion pulls gravity 1/64 per sample toward the accelerometer, so a sustained push tilts U by up
+  to about 0.15 g during a gesture. Consistent between recording and inference, so the model learns it.
+- **Build option:** `-DGESTURE_NO_FRAME=1` keeps the old accel-only wand-frame path (used by the host gesture suite).
+- **Gyro tip-rate axis W** (C1.3 note, 2026-12-10): the model sees rotation about the tip directly, so twist is
+  learned, not inferred from acceleration.
+  - Previously: "Twist gate: `gesture.c` sums the gyro rate about the tip over each window; a TWIST with less than 40°
+    of swept roll is replaced by the best other class." (2026-12-10, Hadi). Overruled 2026-12-10 by Hadi.
+- **Training data:** recordings made before 2026-12-08 are wand frame; do not mix them with new recordings.
+- Option choices (agent's, 2026-12-08; Hadi said not to wait): rotate on the wand (C2 stream format unchanged,
+  3 axes), no gyro rates as model inputs (C3, C4 unchanged), gyro bias at power-on only. The "no gyro rates" choice
+  is superseded by W (2026-12-10).
 
 ## API: public library functions (`gesture.h`)
 Decided: 2026-11-14 by Hadi (B11, C4 D6, C5 D2b/D6). Not contested. Eight functions:

@@ -691,7 +691,7 @@ which person.
 | firmware/app/main.c | level_feed | Average resting baseline, then low-pass the offset from it (mode 3) | 2026-11-18 | agent |
 | firmware/app/main.c | level_clamp | Clamp a 1/16-pixel coordinate to the matrix | 2026-11-18 | agent |
 | firmware/app/main.c | level_draw | X/Y blob position, Z heat-map size and colour (mode 3) | 2026-11-18 | agent |
-| firmware/hal/pic24/ws2812_pic24.c | ws2812_init | RB15 as low output for WS2812 data | 2026-11-18 | agent |
+| firmware/hal/pic24/ws2812_pic24.c | ws2812_init | RB5 as open-drain low output for WS2812 data (RB15 until 2026-12-15) | 2026-11-18 | agent |
 | firmware/hal/pic24/ws2812_pic24.c | ws2812_show | Send a frame with IPL 7, enforce reset gap | 2026-11-18 | agent |
 | firmware/hal/pic24/ws2812_send.s | _ws2812_send_asm | Cycle-counted WS2812 bit-bang at FCY 16 MHz | 2026-11-18 | agent |
 | firmware/models/gesture_model.h | (header) | Forwards to the synthetic bootstrap model for MPLAB builds | 2026-11-18 | agent |
@@ -742,3 +742,30 @@ which person.
 | tools/bt_rfcomm.swift | `Reader` (RFCOMM delegate), `fail`, main | Opens a direct RFCOMM link to the paired HC-06 (SPP channel from SDP, else 1) and copies the stream to stdout, for Macs that create no /dev/cu port | 2026-12-03 | agent |
 | tools/tests/test_stream.py | `test_v1_marks_plan_no_pause_pipe`, `test_v1_atomic_rewrite_every_16_chunks`, `test_v1_f2_no_marks_before_hello_or_during_stall`, `test_v3_marks_out_through_cut_matches_oracle` (fixes) | Close the recorder's stdin safely before communicate() (Python 3.12); avoid the S.npz / s.npz name clash on macOS | 2026-12-03 | agent |
 | tools/train.py, tools/synth_dataset.py | `CLASS_NAMES` (change) | Class names now come from gesture_labels.LABELS instead of a hand copy | 2026-12-03 | agent |
+| firmware/src/frame.c | frame_init, frame_feed (+ static unitize, tip_target, set_from_tip, clamp_range, abs32) | gravity-aligned, heading-free {F, L, U} gesture frame (C8) | 2026-12-08 | agent |
+| firmware/src/gesture.c | process, on_sample, on_imu (changed: drain_once, gesture_init) | gesture pipeline on accel + gyro through imu_fusion and frame (C8); -DGESTURE_NO_FRAME keeps the old path | 2026-12-08 | agent |
+| tools/frame_ref.py | FrameRef, cdiv, c32, _unitize, _tip_target, _cross_q14, _dot | bit-exact Python twin of frame.c | 2026-12-08 | agent |
+| firmware/test/frame/gen_vectors.py | rot, simulate, run, physical, random_seqs, emit, main (+ helpers) | wand simulator, physical checks, C vectors for frame.c | 2026-12-08 | agent |
+| firmware/test/frame/test_frame.c | main | bit-exact C vs Python check of frame.c with imu_fusion.c | 2026-12-08 | agent |
+| firmware/app/main.c | main, run_gestures, run_view, view_restart, view_draw, dot_draw, inner_clamp, px_add, draw_hold_still, on_imu, sensor_service, sensor_start, fmt_i16 | modes 0 RUN, 1 RECORD, 2 FRAME VIEW (rewrite 2026-12-08; old bench modes removed) | 2026-12-08 | agent |
+| firmware/src/gesture.c | process, on_imu, gesture_classify (changed) | twist gate: roll angle about the tip per window, twist accepted only above 40 deg | 2026-12-10 | agent |
+| firmware/app/main.c | run_gestures (changed) | re-send the matrix picture every 200 ms so a glitched frame heals | 2026-12-10 | agent |
+| firmware/models/real0_model.h | (generated arrays) | first model trained on real recordings (tools/train.py, data s0m, 270 windows) | 2026-12-10 | agent |
+| firmware/src/capture.c | ring_push, window_start, capture_push (changed) | window rows widened to WIN_AXES = 4 {F, L, U, W} | 2026-12-10 | agent |
+| firmware/src/c2_stream.c | c2_tx_start_hello, frame_byte (changed) | proto_ver 2, 4 values per row, LEN 1214 / 131 | 2026-12-10 | agent |
+| firmware/src/features.c | features_extract (changed) | 4 axes, 80 features, FEATURES_VERSION 2 | 2026-12-10 | agent |
+| firmware/src/gesture.c | process, on_sample, on_imu, gesture_classify (changed) | W = gyro tip rate / 16 as 4th window value; twist gate removed | 2026-12-10 | agent |
+| firmware/app/main.c | run_gestures (changed) | blank the matrix 2 s after an icon | 2026-12-10 | agent |
+| tools/features_ref.py, c2_proto.py, recorder.py, dataset_tool.py, cut_stream.py, fake_wand.py, synth_dataset.py, train.py, export_model.py | (several, changed) | 4-axis windows, 80 features, proto_ver 2; synthetic W channel | 2026-12-10 | agent |
+| firmware/models/synthetic_bootstrap_model.h | (generated arrays) | 80-feature synthetic placeholder model | 2026-12-10 | agent |
+| firmware/app/main.c | fill_all | Fill the whole framebuffer with one colour (mode 3 LED TEST) | 2026-12-16 | agent |
+| firmware/app/main.c | run_led_test | Mode 3 LED TEST: solid R/G/B/white, then a walking white pixel | 2026-12-16 | agent |
+| firmware/src/display.c | display_render | (changed) DISPLAY_ROTATE: undo the panel's quarter-turn rotation when serialising | 2026-12-16 | agent |
+| firmware/src/gesture.c | gesture_gravity | Return the latest gyro-stabilised gravity estimate (wand frame) | 2026-12-16 | agent |
+| firmware/app/main.c | tilt_angle | Pick the 16-step icon angle from gravity in the matrix plane, with hysteresis | 2026-12-16 | agent |
+| firmware/app/main.c | draw_icon_turned | Draw an icon rotated k x 22.5 degrees with bilinear sampling | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_draw_circle | Circle icon on a fixed 16-pixel ring: head, inner barb, perceptual fade and gap travel round it | 2026-12-16 | agent |
+| firmware/app/main.c | marble_draw | Idle marble: dot rolls downhill with pitch/roll, colour shows how level the board is | 2026-12-16 | agent |
+| firmware/app/main.c | run_gestures | (changed) idle marble when no icon; NONE keeps the marble; icon hold then marble | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_arrow_dir | Upright 45-degree direction of an arrow icon, or -1 | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_arrow8 | Centred hand-drawn arrow bitmap for one of 8 directions | 2026-12-16 | agent |

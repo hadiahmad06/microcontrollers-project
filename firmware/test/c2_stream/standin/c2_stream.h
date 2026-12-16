@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "capture.h"   /* WIN_AXES */
 
 #define C2_PUMP_MAX 32u /* most bytes one c2_tx_pump call emits */
 
@@ -16,7 +17,7 @@ typedef struct { uint8_t trig_idx; uint16_t overruns; uint32_t model_hash; uint8
                  uint8_t conf; uint8_t events; } c2_window_meta_t;
 
 typedef struct {
-    const int16_t (*rows)[3];  /* caller's samples, read while pumping */
+    const int16_t (*rows)[WIN_AXES];  /* caller's samples, read while pumping */
     const char *text;          /* caller's text */
     uint16_t pos, len, crc;    /* byte position, total bytes, running CRC */
     uint16_t wid, chunk;       /* counters for the NEXT WINDOW / SAMPLES */
@@ -33,10 +34,10 @@ void c2_tx_init(c2_tx_t *tx);
 bool c2_tx_busy(const c2_tx_t *tx);
 /** Start a HELLO. @param tx Sender. @param h Fields. @return false if busy or NULL. */
 bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h);
-/** Start a WINDOW. @param tx Sender. @param m Metadata. @param buf 150 rows. @return false if busy or NULL. */
-bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[3]);
+/** Start a WINDOW. @param tx Sender. @param m Metadata. @param buf 150 rows of WIN_AXES. @return false if busy or NULL. */
+bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[WIN_AXES]);
 /** Start a SAMPLES. @param tx Sender. @param s 16 rows. @return false if busy or NULL. */
-bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[3]);
+bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[WIN_AXES]);
 /** Start text. @param tx Sender. @param s NUL-terminated string. @return false if busy, NULL or invalid. */
 bool c2_tx_start_text(c2_tx_t *tx, const char *s);
 /** Emit bytes. @param tx Sender. @param out Buffer. @param room Its size. @return Bytes written. */

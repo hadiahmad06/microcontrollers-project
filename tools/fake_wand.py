@@ -26,6 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import c2_proto  # noqa: E402
 from gesture_labels import LABELS  # noqa: E402
 
+AXES = 4   # values per window row (F, L, U, W); = features_ref.AXES
+
 
 def plan_string(labels):
     """Run-length encode a label sequence as a recorder --plan string.
@@ -49,7 +51,7 @@ def build_stream(windows, labels, order="as-is", hello_every=2, text=(), corrupt
     """Build the byte stream of a wand that sends the given windows.
 
     Args:
-        windows: int array [N,150,3]. labels: int array [N]. order: "as-is" or "grouped" (stable sort by label).
+        windows: int array [N,150,AXES]. labels: int array [N]. order: "as-is" or "grouped" (stable sort by label).
         hello_every: a HELLO after every K windows (SAMPLES chunks in bring-up mode); 0 = only the first.
         text: iterable of ASCII lines sent first. corrupt: probability that a WINDOW frame has one bit flipped.
         seed: RNG seed for the corruption. samples: bring-up mode (SAMPLES chunks of 16 instead of WINDOWs).
@@ -88,7 +90,7 @@ def build_stream(windows, labels, order="as-is", hello_every=2, text=(), corrupt
             marks.append([pos + 15 - marks_lead, int(labels[i])])
             parts.append(wi)
             pos += len(wi)
-        stream = np.concatenate(parts).astype(np.int16) if parts else np.zeros((0, 3), np.int16)
+        stream = np.concatenate(parts).astype(np.int16) if parts else np.zeros((0, AXES), np.int16)
         for c in range(len(stream) // 16):
             out += c2_proto.encode_samples(nxt(), c, stream[c * 16:(c + 1) * 16])
             if hello_every and (c + 1) % hello_every == 0:
@@ -108,15 +110,15 @@ def build_stream(windows, labels, order="as-is", hello_every=2, text=(), corrupt
 
 
 def load(path):
-    """Load a training-format dataset; returns (windows int16 [N,150,3], labels). Raises SystemExit(2) on error."""
+    """Load a training-format dataset; returns (windows int16 [N,150,AXES], labels). Raises SystemExit(2) on error."""
     try:
         z = np.load(path)
         w, y = z["windows"], z["labels"]
     except (OSError, ValueError, KeyError) as e:
         print("error: cannot read dataset %s: %s" % (path, e), file=sys.stderr)
         sys.exit(2)
-    if w.ndim != 3 or w.shape[1:] != (150, 3) or len(w) != len(y):
-        print("error: %s: windows must be [N,150,3] with N labels" % path, file=sys.stderr)
+    if w.ndim != 3 or w.shape[1:] != (150, AXES) or len(w) != len(y):
+        print("error: %s: windows must be [N,150,AXES] with N labels" % path, file=sys.stderr)
         sys.exit(2)
     return w, y
 
@@ -156,7 +158,7 @@ def _selftest():
 
     rng = np.random.default_rng(2)
     n = 40
-    w = rng.integers(-2048, 2048, size=(n, 150, 3)).astype(np.int16)
+    w = rng.integers(-2048, 2048, size=(n, 150, AXES)).astype(np.int16)
     y = (rng.integers(0, 3, size=n)).astype(np.uint8)
     data, info = build_stream(w, y, order="grouped", text=["GM_MODEL_HASH=0"])
     d = c2_proto.Decoder()
@@ -180,7 +182,7 @@ def _selftest():
     d = c2_proto.Decoder(accept_samples=True)
     fr = d.feed(data)
     ch = [c2_proto.parse_samples(f.payload) for f in fr if f.ftype == c2_proto.T_SAMPLES]
-    flat = w.reshape(-1, 3)
+    flat = w.reshape(-1, AXES)
     check(len(ch) == len(flat) // 16 and [c["chunk"] for c in ch] == list(range(len(ch))), "chunks")
     check(all(np.array_equal(np.array(c["samples"]), flat[16 * k:16 * k + 16]) for k, c in enumerate(ch)), "chunk data")
     data, info = build_stream(w[:3], y[:3], samples=True, gap=20, marks_lead=5)

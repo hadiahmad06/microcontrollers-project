@@ -10,7 +10,8 @@
  * outside the project.
  *
  * Frame: A5 5A | TYPE u8 | LEN u16 | SEQ u8 | payload | CRC16 u16, little-endian, CRC-16/IBM-3740
- * over TYPE..payload, low byte first. HELLO LEN 10, WINDOW LEN 914, SAMPLES LEN 99.
+ * over TYPE..payload, low byte first. HELLO LEN 10, WINDOW LEN 1214, SAMPLES LEN 131 (proto_ver 2: WIN_AXES = 4
+ * values per row; proto_ver 1 had 3, LEN 914 / 99).
  *
  * This module only produces bytes; it never touches a UART register. It is pure: no globals
  * except const tables, no malloc, no float, no blocking. The caller owns a c2_tx_t, starts a
@@ -22,11 +23,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "capture.h"   /* WIN_AXES */
 
 /** Most bytes one c2_tx_pump call emits. */
 #define C2_PUMP_MAX 32u
 
-/** HELLO beacon contents (proto_ver is always 1 and is added by the sender). */
+/** HELLO beacon contents (proto_ver is always 2 and is added by the sender). */
 typedef struct {
     uint8_t  odr_hz;
     uint8_t  range_g;
@@ -83,7 +85,7 @@ void c2_tx_init(c2_tx_t *tx);
 bool c2_tx_busy(const c2_tx_t *tx);
 
 /**
- * Start a HELLO frame (proto_ver 1, LEN 10). SEQ is assigned now.
+ * Start a HELLO frame (proto_ver 2, LEN 10). SEQ is assigned now.
  * @param tx sender state
  * @param h  HELLO fields, copied at once
  * @return true if started; false (nothing changes) if busy or a pointer is NULL
@@ -91,7 +93,7 @@ bool c2_tx_busy(const c2_tx_t *tx);
 bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h);
 
 /**
- * Start a WINDOW frame (LEN 914, n_samples 150). SEQ and window_id are assigned now, then
+ * Start a WINDOW frame (LEN 1214, n_samples 150). SEQ and window_id are assigned now, then
  * the window_id counter increments. Metadata is copied at once; the 150 rows are read
  * while pumping, so the caller must not change buf until c2_tx_take_release returns true.
  * @param tx  sender state
@@ -99,16 +101,16 @@ bool c2_tx_start_hello(c2_tx_t *tx, const c2_hello_t *h);
  * @param buf 150 rows of (x, y, z) int16 samples
  * @return true if started; false (nothing changes) if busy or a pointer is NULL
  */
-bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[3]);
+bool c2_tx_start_window(c2_tx_t *tx, const c2_window_meta_t *m, const int16_t (*buf)[WIN_AXES]);
 
 /**
- * Start a bring-up SAMPLES frame (type 0x04, LEN 99): chunk u16, n u8 = 16, 16 rows.
+ * Start a bring-up SAMPLES frame (type 0x04, LEN 131): chunk u16, n u8 = 16, 16 rows of WIN_AXES values.
  * The chunk counter increments. buf must stay unchanged until c2_tx_busy is false.
  * @param tx sender state
  * @param s  16 rows of (x, y, z) int16 samples
  * @return true if started; false (nothing changes) if busy or a pointer is NULL
  */
-bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[3]);
+bool c2_tx_start_samples(c2_tx_t *tx, const int16_t (*s)[WIN_AXES]);
 
 /**
  * Start ASCII text (C2 section 9), sent as raw bytes: no SEQ, no CRC. At most 255

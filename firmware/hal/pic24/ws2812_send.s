@@ -1,5 +1,5 @@
 ; [AI-GENERATED: Claude Code]
-; ws2812_send.s: cycle-counted WS2812 bit-bang on RB15 (pin 26), FCY = 16 MHz (62.5 ns per cycle).
+; ws2812_send.s: cycle-counted WS2812 bit-bang on RB5 (pin 14, open-drain, 1 kOhm pull-up to 5 V), FCY = 16 MHz (62.5 ns per cycle).
 ;
 ; void ws2812_send_asm(const uint8_t *p /* W0 */, uint16_t n /* W1 */);
 ;   Sends n bytes MSB first. The CALLER masks interrupts (ws2812_pic24.c).
@@ -20,19 +20,19 @@ _ws2812_send_asm:
     bra     z, 9f
 1:  mov.b   [W0++], W2          ; next byte into W2 low byte
     mov     #8, W3              ; 8 bits per byte
-2:  bset    LATB, #15           ; c0: LATB15 = 1, data line high
+2:  bset    LATB, #5            ; c0: LATB5 = 1, driver off, pull-up takes the line high
     nop                         ; c1
     nop                         ; c2
     nop                         ; c3
     nop                         ; c4
     btss    W2, #7              ; c5 (c5-c6 when the bit is 1: skip)
-    bclr    LATB, #15           ; c6: 0-bit -> LATB15 = 0 after 6 cycles high
+    bclr    LATB, #5            ; c6: 0-bit -> LATB5 = 0 (pulled low) after 6 cycles high
     nop                         ; c7
     nop                         ; c8
     nop                         ; c9
     nop                         ; c10
     nop                         ; c11
-    bclr    LATB, #15           ; c12: 1-bit -> LATB15 = 0 after 12 cycles high
+    bclr    LATB, #5            ; c12: 1-bit -> LATB5 = 0 (pulled low) after 12 cycles high
     nop                         ; c13
     nop                         ; c14
     nop                         ; c15

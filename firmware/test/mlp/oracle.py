@@ -3,7 +3,7 @@
 spec only. Python ints are unbounded, so there is no overflow anywhere: this is the "exact math"
 the C code must reproduce. Also holds the xorshift32 PRNG that the C driver mirrors exactly."""
 
-N_FEATURES, N_HIDDEN, N_CLASSES = 60, 16, 9
+N_FEATURES, N_HIDDEN, N_CLASSES = 80, 16, 9   # 80 = FEAT_COUNT (4 axes x 20), C4 v2
 M32 = 0xFFFFFFFF
 
 
@@ -66,7 +66,7 @@ def requant(acc, m, sh):
 
 
 def normalize(model, feat):
-    """Stage 0. Args: model: sidecar dict; feat: 60 int16. Returns: list of 60 x8 values."""
+    """Stage 0. Args: model: sidecar dict; feat: N_FEATURES (80) int16. Returns: list of N_FEATURES x8 values."""
     return [sat(rshift_r(f - o, s), -127, 127)
             for f, o, s in zip(feat, model["in_off"], model["in_sh"])]
 

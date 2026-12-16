@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include "gesture_ids.h"
 
-#define KNN_DIM 60u
+#define KNN_DIM 80u   /* FEAT_COUNT, 4 axes */
 #define KNN_BLOB_VERSION 1u
 #define KNN_BLOB_SIZE (4u + (GESTURE_MAX_LEARNED * 2u) + (GESTURE_MAX_LEARNED * GESTURE_TEMPLATES_PER_CLASS * KNN_DIM) + 2u)
 
