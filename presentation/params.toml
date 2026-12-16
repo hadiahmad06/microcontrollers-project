@@ -1,0 +1,139 @@
+# [AI-GENERATED: Claude Code]
+# Every value the slides (slides.tex) and the talk script (script.template.md) use.
+# Edit here, or override from the command line:
+#     python3 build.py --set results.acc_test=91.2 --set team.date="Dec 17, 2026"
+#     python3 build.py --model-report ../out/real1/report.json     # pull accuracy numbers from a training run
+#     python3 build.py --final                                     # hide all "tentative" marks
+#
+# Keys are referenced as \param{section.key} in LaTeX and {{section.key}} in the script.
+# Strings are LaTeX-escaped automatically; a key ending in "_tex" is passed through raw.
+# A list becomes a bullet list. Any key listed in `tentative` below is marked (orange + dagger
+# in the slides, "[?]" in the script) until you remove it from the list or build with --final.
+
+tentative = [
+  "results.acc_test", "results.acc_ci", "results.n_test", "results.n_windows",
+  "results.best_classes", "results.worst_classes", "results.reject_rate",
+  "results.latency_ms", "results.flash_kb", "results.ram_b", "results.live_demo_acc",
+  "members.0.points", "members.1.points", "members.2.points", "members.3.points",
+  "ai.human_parts", "ai.ai_parts",
+]
+
+[team]
+title      = "Gesture Wand"
+subtitle   = "On-device gesture recognition on a PIC24"
+course     = "EE 2361, Fall 2026"
+date       = "December 17, 2026"
+group      = "Group TBD"
+
+[hw]
+mcu        = "PIC24FJ64GA002"
+mcu_specs  = "16 MIPS, 64 KB flash, 8 KB RAM, no FPU"
+imu        = "MPU6050 (DFRobot SEN0142)"
+imu_bus    = "I2C1, 400 kHz"
+display    = "8x8 WS2812 matrix"
+display_pin = "RB5, open-drain, 1 kOhm pull-up to 5 V"
+radio      = "HC-06 Bluetooth (UART)"
+power      = "2 x AA"
+odr_hz     = 100
+window_samples = 150
+window_s   = "1.5"
+pretrigger = 15
+
+[model]
+n_classes   = 8
+n_features  = 80
+n_hidden    = 16
+arch        = "80-16-9"
+axes        = "up, forward, left + gyro tip rate"
+learn_slots = "4 classes x 5 templates"
+gestures    = ["swipe right / left", "raise / push down", "circle CW / CCW", "twist", "thrust"]
+
+[results]
+acc_test      = "88.9"
+acc_ci        = "81.6--93.5"
+n_test        = 108
+n_windows     = 538
+best_classes  = "raise, push down, twist (100 %)"
+worst_classes = "circle CCW (66.7 %), circle CW (75 %)"
+reject_rate   = "1.0"
+float_int_agree = "100"
+latency_ms    = "TBD"
+flash_kb      = "TBD"
+ram_b         = "TBD"
+live_demo_acc = "TBD"
+
+[api]
+header = "gesture.h"
+functions = [
+  ["gesture_init(odr, range)",       "configure the IMU, check it matches the model; 0 = ok"],
+  ["gesture_set_trigger(mg)",        "motion threshold that opens a capture window; 0 = off"],
+  ["gesture_poll()",                 "call every loop; true when a window is ready"],
+  ["gesture_classify(&conf)",        "class id (or GESTURE_UNKNOWN) + confidence 0..255"],
+  ["gesture_learn(class_id)",        "store the last window as a new user gesture template"],
+  ["gesture_set_reject(conf)",       "below this confidence the result is UNKNOWN"],
+  ["gesture_stream_raw(on)",         "stream windows over UART (for recording training data)"],
+  ["gesture_events()",               "read-and-clear events, e.g. double tap"],
+  ["gesture_gravity(g)",             "current gravity vector (for tilt UIs)"],
+]
+
+[ai]
+tool        = "Claude Code"
+human_parts = "TBD: hardware, wiring, schematic, data recording, bench tuning, design decisions"
+ai_parts    = "TBD: firmware modules, test suites, training tools"
+log_file    = "AI_USAGE.md"
+
+[shortfalls]
+items = [
+  "Accuracy is from one person's recordings, split at random: expect lower for new users.",
+  "Circles are the weakest classes; they are confused with swipes and with each other.",
+  "On-target cycle count, flash and RAM not yet measured from the XC16 map file.",
+  "16-bit-int test harness (sim16) never run against the real PIC24 build.",
+  "Battery: 2 x AA sags when the matrix is bright; brightness is capped in firmware.",
+]
+
+[timing]   # seconds per slide; build.py prints the total against target_s
+target_s   = 420
+title      = 10
+purpose    = 40
+hardware   = 45
+pipeline   = 60
+algorithm  = 50
+api        = 45
+results    = 40
+member     = 30      # per member slide
+shortfalls = 30
+ai         = 20
+questions  = 0
+
+# One slide per member (course rule). `speaker` keys below name who presents each slide.
+[[members]]
+name   = "Hadi Ahmad"
+role   = "TBD"
+points = ["TBD", "TBD"]
+
+[[members]]
+name   = "Emanuel Banderas-Infante"
+role   = "TBD"
+points = ["TBD", "TBD"]
+
+[[members]]
+name   = "David Li"
+role   = "TBD"
+points = ["TBD", "TBD"]
+
+[[members]]
+name   = "David Leh"
+role   = "TBD"
+points = ["TBD", "TBD"]
+
+[speaker]
+title      = "Hadi Ahmad"
+purpose    = "TBD"
+hardware   = "TBD"
+pipeline   = "TBD"
+algorithm  = "TBD"
+api        = "TBD"
+results    = "TBD"
+shortfalls = "TBD"
+ai         = "TBD"
+# [END AI-GENERATED]

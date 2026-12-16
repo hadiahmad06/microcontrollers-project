@@ -769,3 +769,7 @@ which person.
 | firmware/app/main.c | run_gestures | (changed) idle marble when no icon; NONE keeps the marble; icon hold then marble | 2026-12-16 | agent |
 | firmware/src/icons.c | icon_arrow_dir | Upright 45-degree direction of an arrow icon, or -1 | 2026-12-16 | agent |
 | firmware/src/icons.c | icon_arrow8 | Centred hand-drawn arrow bitmap for one of 8 directions | 2026-12-16 | agent |
+| presentation/build.py | flatten, set_dotted, import_report, tex_escape, to_tex, to_md, is_tentative | Parameter loading, report import, LaTeX/Markdown rendering | 2026-12-16 | agent |
+| presentation/build.py | write_params_tex, write_members_tex, render_script, check_tex_keys, timing_report, main | Generate slide macros, member frames, talk script; key check; timing; pdflatex | 2026-12-16 | agent |
+| presentation/slides.tex | (deck) | Parametric Beamer slide deck | 2026-12-16 | agent |
+| presentation/script.template.md | (template) | Parametric talk script | 2026-12-16 | agent |
