@@ -21,7 +21,7 @@
 
 /** Per-channel brightness cap (compile-time). Each channel c becomes (c*CAP+127)/255, 0..CAP. */
 #ifndef DISPLAY_CAP
-#define DISPLAY_CAP 16u   /* halved from 32 on 2026-12-10 (battery life, supply dips) */
+#define DISPLAY_CAP 32u   /* 2026-12-15: back to 32 (was 16 since 2026-12-10 for battery life; the "red tint" was the salmon/magenta icons) */
 #endif
 #if DISPLAY_CAP > 255
 #error "DISPLAY_CAP must be <= 255: cap_channel() returns uint8_t and its proof assumes a result <= 255"
@@ -37,6 +37,18 @@
  */
 #ifndef DISPLAY_SERPENTINE
 #define DISPLAY_SERPENTINE 0
+#endif
+/**
+ * Quarter turns (0..3) the physical panel is rotated CLOCKWISE (seen from the LED side) relative to the board.
+ * display_render() turns the picture back, so framebuffer row 0 stays at the board's original top edge and
+ * every caller keeps the same coordinates. 2026-12-16: panel turned 90 degrees clockwise on the breadboard -> 1.
+ * If the picture now looks turned 180 degrees from what you expect, the turn was counter-clockwise: use 3.
+ */
+#ifndef DISPLAY_ROTATE
+#define DISPLAY_ROTATE 1
+#endif
+#if DISPLAY_ROTATE > 3
+#error "DISPLAY_ROTATE must be 0..3"
 #endif
 
 #define DISPLAY_W 8u

@@ -29,18 +29,18 @@ ELFS  := $(foreach c,$(CFGS),build/test_display_$(c)_avr.elf)
 .PHONY: test host clean FORCE
 test: $(HOSTS) $(ELFS)
 	$(PY) run_tests.py --build build --sim16 $(SIM16_RUN) --seed $(SEED) --nhost $(NHOST) --nsim $(NSIM) $(GOLDEN_OPT) \
-	    --cfg default:16:300:0 --cfg serp:16:300:1 --cfg alt:64:150:0 --cfg serpalt:64:150:1
+	    --cfg default:32:300:0 --cfg serp:32:300:1 --cfg alt:64:150:0 --cfg serpalt:64:150:1
 # host half only (no avr-gcc/simavr): `make host`
 host: $(HOSTS)
 	$(PY) run_tests.py --build build --sim16 none --no-sim16 --seed $(SEED) --nhost $(NHOST) $(GOLDEN_OPT) \
-	    --cfg default:16:300:0 --cfg serp:16:300:1 --cfg alt:64:150:0 --cfg serpalt:64:150:1
+	    --cfg default:32:300:0 --cfg serp:32:300:1 --cfg alt:64:150:0 --cfg serpalt:64:150:1
 
 build/test_display_%_host: test_display.c $(IMPL_SRC) $(IMPL_HDR) $(SIM16_SRC) $(SIM16_DIR)/sim16.h
 	@mkdir -p build
-	$(HOST_CC) $(HOST_CFLAGS) $(FL_$*) -o $@ test_display.c $(IMPL_SRC) $(SIM16_SRC)
+	$(HOST_CC) $(HOST_CFLAGS) -DDISPLAY_ROTATE=0 $(FL_$*) -o $@ test_display.c $(IMPL_SRC) $(SIM16_SRC)
 build/test_display_%_avr.elf: test_display.c $(IMPL_SRC) $(IMPL_HDR) $(SIM16_SRC) $(SIM16_DIR)/sim16.h FORCE
 	@mkdir -p build
-	$(AVR_CC) $(AVR_CFLAGS) $(FL_$*) -DTEST_SEED=$(SEED)u -DTEST_NSCEN=$(NSIM)u -o $@ \
+	$(AVR_CC) $(AVR_CFLAGS) -DDISPLAY_ROTATE=0 $(FL_$*) -DTEST_SEED=$(SEED)u -DTEST_NSCEN=$(NSIM)u -o $@ \
 	    test_display.c $(IMPL_SRC) $(SIM16_SRC)
 FORCE:
 clean:

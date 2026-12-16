@@ -82,5 +82,13 @@ void gesture_stream_raw(bool on);
  */
 uint8_t gesture_events(void);
 
+/**
+ * Latest gyro-stabilised gravity estimate (CONTRACTS C8, imu_fusion "grav"), in the wand frame (board_axes.h),
+ * accel counts with 512 = 1 g, pointing UP at rest. Updated at the sample rate inside gesture_poll().
+ * @param g output, 3 values {x, y, z}; left untouched when false is returned
+ * @return true once the gyro is calibrated (about 1 s after init); always false in a GESTURE_NO_FRAME build
+ */
+bool gesture_gravity(int16_t g[3]);
+
 #endif /* GESTURE_H */
 // [END AI-GENERATED]

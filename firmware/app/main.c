@@ -12,8 +12,11 @@
  *        border   = vertical push: green = up, blue = down.
  *      UART1: header "FRAME f,l,u(512/g)", then "f,l,u" per sample (100 Hz) and "TAP" on a double tap
  *      (double tap = re-calibrate the gyro). Use it to check a gesture's shape before recording.
+ *   3: LED TEST. No sensor. Loops: whole matrix red, green, blue, white (1 s each), then one white pixel walking
+ *      row by row from (0,0) to (7,7) (100 ms each). A pixel that stays dark or shows the wrong colour is bad; if
+ *      nothing lights, the first pixel or the data line is bad (all data passes through pixel 1 first).
  *
- * Every mode: hold the wand still for ~1 s after power-on (gyro calibration). The dim white centre shows it.
+ * Modes 0-2: hold the wand still for ~1 s after power-on (gyro calibration). The dim white centre shows it.
  * If no MPU6050 answers: 2 blinks (board_error_blink codes in board.h); mode 2 also prints "NO MPU6050 WHO=0xNN"
  * (00 = nothing on the bus, 70/72/98 = a clone chip).
  *
@@ -32,7 +35,7 @@
 #include "display.h"
 
 #ifndef APP_MODE
-#define APP_MODE 1
+#define APP_MODE 0
 #endif
 
 #if (APP_MODE == 0) || (APP_MODE == 1)
@@ -45,8 +48,10 @@
 #include "tap.h"
 #include "imu_fusion.h"
 #include "frame.h"
+#elif APP_MODE == 3
+/* LED TEST: display and ws2812 only */
 #else
-#error "APP_MODE must be 0 (RUN), 1 (RECORD) or 2 (FRAME VIEW)"
+#error "APP_MODE must be 0 (RUN), 1 (RECORD), 2 (FRAME VIEW) or 3 (LED TEST)"
 #endif
 
 #ifndef HC06_SET_115200
@@ -63,6 +68,16 @@
 #define REFRESH_MS 200U
 /** RUN / RECORD: blank the matrix this long (ms) after a gesture icon appears (battery). */
 #define ICON_HOLD_MS 2000U
+/** RUN / RECORD: how often (ms) the icon's tilt angle is re-checked. */
+#define TILT_MS 20U
+/** RUN / RECORD idle marble: redraw period (ms). */
+#define MARBLE_MS 40U
+/** Marble travel: 1/16 pixel per gravity count x MARBLE_GAIN / 32 (7/32: ~30 degrees of tilt reaches the edge). */
+#define MARBLE_GAIN 7
+/** In-plane gravity (|x| + |y|, 512 = 1 g): below TILT_FLAT (~16 deg) the matrix counts as flat and the icon snaps
+ * back to its normal orientation; above TILT_MIN (~25 deg) it points uphill; in between the angle holds. */
+#define TILT_FLAT 140
+#define TILT_MIN 220
 
 /** WS2812 wire bytes for one frame (display_render output). */
 static uint8_t s_wire[DISPLAY_BYTES];
@@ -77,6 +92,7 @@ static bool show_frame(void)
     return ws2812_show(s_wire, DISPLAY_BYTES);
 }
 
+#if APP_MODE != 3
 /**
  * Add a colour to one pixel, saturating each channel at 255 (display_render then scales by DISPLAY_CAP / 255).
  * @param row 0..7
@@ -105,20 +121,195 @@ static void draw_hold_still(void)
     px_add(4U, 3U, 64U, 64U, 64U);
     px_add(4U, 4U, 64U, 64U, 64U);
 }
+#endif
 
 #if (APP_MODE == 0) || (APP_MODE == 1)
+/** sin and cos of k * 22.5 degrees, k = 0..15, scaled by 128 (exact 128 at the quarter turns, so 0/90/180/270
+ * degree icons come out pixel-exact). */
+static const int16_t k_sin16[16] = {0, 49, 91, 118, 128, 118, 91, 49, 0, -49, -91, -118, -128, -118, -91, -49};
+static const int16_t k_cos16[16] = {128, 118, 91, 49, 0, -49, -91, -118, -128, -118, -91, -49, 0, 49, 91, 118};
+
 /**
- * RUN and RECORD: start the library (100 Hz, +-4 g: must match the model), show "hold still" for CAL_SHOW_MS, then
+ * Pick the icon angle (16 steps of 22.5 degrees, clockwise) that points the icon's top at "up" (gravity projected
+ * onto the matrix), i.e. uphill when the face-up matrix is tilted. Pitch and roll turn it; yaw cannot (gravity carries
+ * no heading). Held about flat (gravity almost out of the matrix plane) the icon returns to angle 0, with a band
+ * between TILT_FLAT and TILT_MIN where the angle holds, plus a small hysteresis between steps against flicker.
+ *
+ * Screen axes (display.c framebuffer, row 0 = top): wand +X points down the rows and wand +Y along the columns
+ * (the FRAME VIEW mapping, main.c mode 2), so "up" on the screen is x = +gy (right), y = -gx (up).
+ * @param g   gravity, wand frame, 512 = 1 g, up at rest (gesture_gravity)
+ * @param cur current angle index 0..15
+ * @return new angle index 0..15
+ */
+static uint8_t tilt_angle(const int16_t g[3], uint8_t cur)
+{
+    int32_t x = (int32_t)g[1];
+    int32_t y = -(int32_t)g[0];
+    int32_t mag = ((x < 0) ? -x : x) + ((y < 0) ? -y : y);
+    int32_t best_s;
+    int32_t cur_s;
+    uint8_t best = 0U;
+    uint8_t k;
+    if (mag < TILT_FLAT) {
+        return 0U;
+    }
+    if (mag < TILT_MIN) {
+        return cur;
+    }
+    best_s = -2147483647L;
+    for (k = 0U; k < 16U; k++) {
+        /* projection of (x, y) on the direction k * 22.5 degrees clockwise from up: x sin + y cos */
+        int32_t sc = x * k_sin16[k] + y * k_cos16[k];
+        if (sc > best_s) {
+            best_s = sc;
+            best = k;
+        }
+    }
+    cur_s = x * k_sin16[cur] + y * k_cos16[cur];
+    /* hysteresis: switch only when the best direction beats the current one by 4 x (|x| + |y|), i.e. once the tilt
+     * is a few degrees past the half-way line between two steps (scores are about 128 x the tilt) */
+    if ((best != cur) && ((best_s - cur_s) * 32 > mag * 128)) {
+        return best;
+    }
+    return cur;
+}
+
+/**
+ * Draw an icon turned k * 22.5 degrees clockwise about the matrix centre. Each pixel samples the 8x8 bitmap
+ * bilinearly at the un-turned position, so diagonals come out thinner and softer instead of jagged; pixels with
+ * under 1/4 coverage stay dark. Arrows use hand-drawn 8-direction bitmaps and the circles a fixed ring
+ * (icon_draw_circle), so neither is smeared. TWIST and THRUST are always drawn upright.
+ * @param id gesture id as icon_bitmap()
+ * @param k  angle index 0..15
+ */
+static void draw_icon_turned(int8_t id, uint8_t k)
+{
+    int8_t adir = icon_arrow_dir(id);
+    if ((id == (int8_t)GESTURE_TWIST) || (id == (int8_t)GESTURE_THRUST)) {
+        k = 0U;                        /* symmetric icons: never turned (2026-12-16) */
+    }
+    if ((id == (int8_t)GESTURE_CIRCLE_CW) || (id == (int8_t)GESTURE_CIRCLE_CCW)) {
+        icon_draw_circle(id, k);       /* ring stays put; only the head, fade and gap travel round it */
+        return;
+    }
+    if (adir >= 0) {
+        /* arrows: hand-drawn thin arrow in the nearest of 8 directions (45-degree steps), no smearing */
+        uint8_t c[3];
+        icon_color(id, c);
+        display_clear();
+        display_draw_bitmap(icon_arrow8((uint8_t)((uint8_t)adir + (uint8_t)((k + 1U) >> 1))), c[0], c[1], c[2]);
+        return;
+    }
+    const uint8_t *bits = icon_bitmap(id);
+    uint8_t rgb[3];
+    uint8_t r;
+    uint8_t c;
+    icon_color(id, rgb);
+    display_clear();
+    for (r = 0U; r < 8U; r++) {
+        for (c = 0U; c < 8U; c++) {
+            /* destination centre offset, pixels x 256 (x right, y up) */
+            int32_t x = ((int32_t)(2 * (int16_t)c) - 7) * 128;
+            int32_t y = (7 - (int32_t)(2 * (int16_t)r)) * 128;
+            /* turn back counter-clockwise by the angle: source = R_ccw * destination */
+            int32_t xs = (x * k_cos16[k] - y * k_sin16[k]) / 128;
+            int32_t ys = (x * k_sin16[k] + y * k_cos16[k]) / 128;
+            /* source column/row, pixels x 256, offset by +8 pixels so the shifts below see no negative value */
+            int32_t sc = xs + 896 + 2048;           /* 896 = 3.5 px */
+            int32_t sr = 896 - ys + 2048;
+            int16_t c0 = (int16_t)(sc >> 8) - 8;
+            int16_t r0 = (int16_t)(sr >> 8) - 8;
+            int32_t fc = sc & 255;
+            int32_t fr = sr & 255;
+            int32_t cov = 0;                         /* coverage: lit at >= 1/4, brightness scales with it */
+            uint8_t i;
+            for (i = 0U; i < 4U; i++) {
+                int16_t rr = (int16_t)(r0 + (int16_t)(i >> 1));
+                int16_t cc = (int16_t)(c0 + (int16_t)(i & 1U));
+                int32_t w = (((i & 1U) != 0U) ? fc : (256 - fc)) * (((i >> 1) != 0U) ? fr : (256 - fr));
+                if ((rr >= 0) && (rr < 8) && (cc >= 0) && (cc < 8) &&
+                    (((bits[rr] >> (7 - cc)) & 1U) != 0U)) {
+                    cov += w;
+                }
+            }
+            cov >>= 8;                               /* 0..256 */
+            if (cov >= 64) {
+                display_set(r, c, (uint8_t)(((int32_t)rgb[0] * cov) >> 8), (uint8_t)(((int32_t)rgb[1] * cov) >> 8),
+                            (uint8_t)(((int32_t)rgb[2] * cov) >> 8));
+            }
+        }
+    }
+}
+
+/** Idle marble state: position in 1/16 pixel (16 x column / row of the pixel centre, 0..112). */
+static int16_t s_mx = 56;
+static int16_t s_my = 56;
+
+/**
+ * Idle "marble": a soft dot that rolls downhill as the board tilts (pitch and roll from gravity) and whose colour
+ * says how level the board is: green flat, yellow at about 60 degrees, red on edge or upside down. Eases toward its
+ * target each call so it glides instead of jumping. Yaw is not shown (no heading reference, it would drift).
+ *
+ * Screen mapping as tilt_angle(): wand +X runs down the rows and +Y along the columns, so downhill (against "up")
+ * is row += -gx, col += -gy.
+ * @param g gravity, wand frame, 512 = 1 g, up at rest (gesture_gravity)
+ */
+static void marble_draw(const int16_t g[3])
+{
+    int32_t tx = 56 - (((int32_t)g[1] * MARBLE_GAIN) / 32);   /* column target, 1/16 px */
+    int32_t ty = 56 - (((int32_t)g[0] * MARBLE_GAIN) / 32);   /* row target */
+    int32_t z = g[2];
+    uint16_t red;
+    uint16_t grn;
+    uint8_t x0;
+    uint8_t y0;
+    uint16_t fx;
+    uint16_t fy;
+    uint8_t i;
+    tx = (tx < 0) ? 0 : ((tx > 112) ? 112 : tx);
+    ty = (ty < 0) ? 0 : ((ty > 112) ? 112 : ty);
+    s_mx = (int16_t)(s_mx + (int16_t)((tx - s_mx) / 3));       /* ease: a third of the way per frame */
+    s_my = (int16_t)(s_my + (int16_t)((ty - s_my) / 3));
+    /* colour from the vertical component: z = 512 flat (green), 256 ~60 deg (yellow), <= 0 on edge/upside down */
+    z = (z < 0) ? 0 : ((z > 512) ? 512 : z);
+    red = (uint16_t)(((512 - z) * 255) / 256);
+    grn = (uint16_t)((z * 255) / 256);
+    red = (red > 255U) ? 255U : red;                           /* full colour: a centred marble is split over 4 px */
+    grn = (grn > 255U) ? 255U : grn;
+    display_clear();
+    x0 = (uint8_t)(s_mx / 16);
+    y0 = (uint8_t)(s_my / 16);
+    fx = (uint16_t)(s_mx % 16);
+    fy = (uint16_t)(s_my % 16);
+    for (i = 0U; i < 4U; i++) {
+        uint8_t dc = (uint8_t)(i & 1U);
+        uint8_t dr = (uint8_t)(i >> 1);
+        uint16_t w = (uint16_t)((dc ? fx : (uint16_t)(16U - fx)) * (dr ? fy : (uint16_t)(16U - fy)));  /* 0..256 */
+        if ((w != 0U) && ((x0 + dc) < 8U) && ((y0 + dr) < 8U)) {
+            px_add((uint8_t)(y0 + dr), (uint8_t)(x0 + dc), (uint16_t)((red * w) / 256U), (uint16_t)((grn * w) / 256U),
+                   0U);
+        }
+    }
+}
+
+/**
+ * RUN and RECORD: start the library (100 Hz, +-4 g: must match the model), show "hold still" until the gyro is calibrated, then
  * show the icon of every classified window. Blinks 2 (no sensor) or 3 (config differs from the model) on failure.
- * Each icon is blanked ICON_HOLD_MS after it appears. The matrix is re-sent every REFRESH_MS, so a frame corrupted on the wire (marginal LED supply) heals itself.
+ * Each icon stays ICON_HOLD_MS; otherwise the idle marble shows (marble_draw), or "hold still" until the gyro is
+ * calibrated. While shown an icon turns with the board's pitch and roll so its top
+ * points up (tilt_angle, 16 steps), re-checked every TILT_MS. The matrix is re-sent every REFRESH_MS, so a frame corrupted on the wire (marginal LED supply) heals itself.
  * @param stream true = RECORD (raw C2 stream on; the icon is skipped rather than block the stream)
  */
 static void run_gestures(bool stream)
 {
-    uint16_t t0;
+    uint16_t t0 = 0U;
     uint16_t refresh_ms;
-    uint16_t hold_ms = CAL_SHOW_MS;        /* how long the current picture stays before it is blanked */
-    bool cal_shown = true;                 /* true while a picture (hold-still or icon) waits to be blanked */
+    uint16_t tilt_ms;
+    uint16_t marble_ms;
+    bool icon_on = false;                  /* true while a gesture icon is on the matrix (marble hidden) */
+    int8_t icon_id = GESTURE_NONE;         /* icon currently shown */
+    uint8_t ang = 0U;                      /* icon angle index 0..15 */
+    int16_t grav[3];
     int8_t rc = gesture_init(100U, 4U);
     if (rc == -2) {
         board_error_blink(2);
@@ -132,29 +323,51 @@ static void run_gestures(bool stream)
     while (!show_frame()) {
         /* wait for the WS2812 gap (<= 2 ms) */
     }
-    t0 = board_millis();
-    refresh_ms = t0;
+    refresh_ms = board_millis();
+    tilt_ms = refresh_ms;
+    marble_ms = refresh_ms;
     for (;;) {
         if (gesture_poll()) {
             int8_t id = gesture_classify(NULL);   /* in RECORD this also queues the window's frame */
-            display_clear();
-            icon_show(id);
-            if (stream) {
-                (void)show_frame();
-            } else {
-                while (!show_frame()) {
-                    /* wait for the WS2812 gap */
+            if (id != GESTURE_NONE) {             /* NONE: keep the marble */
+                if (gesture_gravity(grav)) {
+                    ang = tilt_angle(grav, ang);
+                }
+                draw_icon_turned(id, ang);
+                icon_id = id;
+                icon_on = true;
+                if (stream) {
+                    (void)show_frame();
+                } else {
+                    while (!show_frame()) {
+                        /* wait for the WS2812 gap */
+                    }
+                }
+                t0 = board_millis();
+            }
+        }
+        if (icon_on && ((uint16_t)(board_millis() - t0) >= ICON_HOLD_MS)) {
+            icon_on = false;               /* hold time over: the marble takes the screen back */
+        }
+        if ((uint16_t)(board_millis() - tilt_ms) >= TILT_MS) {
+            tilt_ms = board_millis();
+            if (icon_on && gesture_gravity(grav)) {
+                uint8_t a = tilt_angle(grav, ang);
+                if (a != ang) {
+                    ang = a;
+                    draw_icon_turned(icon_id, ang);
+                    (void)show_frame();    /* if the WS2812 gap is not over, REFRESH_MS sends it */
                 }
             }
-            cal_shown = (id != GESTURE_NONE);   /* blank NONE needs no timer */
-            hold_ms = ICON_HOLD_MS;
-            t0 = board_millis();
         }
-        if (cal_shown && ((uint16_t)(board_millis() - t0) >= hold_ms)) {
-            display_clear();               /* hold time over: blank the matrix */
-            if (show_frame()) {
-                cal_shown = false;
+        if (!icon_on && ((uint16_t)(board_millis() - marble_ms) >= MARBLE_MS)) {
+            marble_ms = board_millis();
+            if (gesture_gravity(grav)) {
+                marble_draw(grav);
+            } else {
+                draw_hold_still();         /* gyro still calibrating: hold the wand still */
             }
+            (void)show_frame();
         }
         if ((uint16_t)(board_millis() - refresh_ms) >= REFRESH_MS) {
             if (show_frame()) {            /* same picture again: repairs a glitched frame within REFRESH_MS */
@@ -461,6 +674,68 @@ static void run_view(void)
 }
 #endif /* APP_MODE == 2 */
 
+#if APP_MODE == 3
+/** LED TEST: time per solid colour (ms). */
+#define LEDTEST_SOLID_MS 1000U
+/** LED TEST: time per pixel of the walk (ms). */
+#define LEDTEST_WALK_MS 100U
+
+/**
+ * Fill the whole framebuffer with one colour.
+ * @param r red 0..255
+ * @param g green 0..255
+ * @param b blue 0..255
+ */
+static void fill_all(uint8_t r, uint8_t g, uint8_t b)
+{
+    uint8_t row;
+    uint8_t col;
+    for (row = 0U; row < 8U; row++) {
+        for (col = 0U; col < 8U; col++) {
+            display_set(row, col, r, g, b);
+        }
+    }
+}
+
+/**
+ * LED TEST loop: solid red, green, blue, white, then a walking white pixel; repeats forever. The picture is
+ * re-sent every REFRESH_MS so a glitched frame heals. Never returns.
+ */
+static void run_led_test(void)
+{
+    static const uint8_t solid[4][3] = {{255U, 0U, 0U}, {0U, 255U, 0U}, {0U, 0U, 255U}, {255U, 255U, 255U}};
+    uint8_t step = 0U;                 /* 0..3 = solid colours, 4..67 = walk pixel (step - 4) */
+    uint16_t t_step = board_millis();
+    uint16_t t_show = t_step;
+    bool dirty = true;
+
+    for (;;) {
+        uint16_t now = board_millis();
+        uint16_t dur = (step < 4U) ? LEDTEST_SOLID_MS : LEDTEST_WALK_MS;
+        if ((uint16_t)(now - t_step) >= dur) {
+            t_step = now;
+            step = (uint8_t)((step >= 67U) ? 0U : (step + 1U));
+            dirty = true;
+        }
+        if (dirty) {
+            if (step < 4U) {
+                fill_all(solid[step][0], solid[step][1], solid[step][2]);
+            } else {
+                uint8_t i = (uint8_t)(step - 4U);
+                display_clear();
+                display_set((uint8_t)(i >> 3), (uint8_t)(i & 7U), 255U, 255U, 255U);
+            }
+        }
+        if (dirty || ((uint16_t)(now - t_show) >= REFRESH_MS)) {
+            if (show_frame()) {
+                t_show = now;
+                dirty = false;
+            }
+        }
+    }
+}
+#endif /* APP_MODE == 3 */
+
 #if HC06_SET_115200
 /**
  * Blocking wait on the 1 ms tick (application code only, never library code).
@@ -537,8 +812,10 @@ int main(void)
     run_gestures(false);
 #elif APP_MODE == 1
     run_gestures(true);
-#else
+#elif APP_MODE == 2
     run_view();
+#else
+    run_led_test();
 #endif
     for (;;) {
         /* not reached: every mode loops forever */

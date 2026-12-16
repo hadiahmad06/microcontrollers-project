@@ -107,12 +107,31 @@ uint16_t display_render(uint8_t out[DISPLAY_BYTES])
     uint8_t col;
     uint8_t ch;
 
+    /* row/col walk the PANEL's own pixels; (frow, fcol) is the framebuffer pixel it shows. A panel turned
+     * DISPLAY_ROTATE quarter turns clockwise puts its pixel (r, c) at board position (c, 7-r) per turn, so it must
+     * show the framebuffer pixel found there. */
     for (row = 0u; row < DISPLAY_H; row++) {
         for (col = 0u; col < DISPLAY_W; col++) {
             /* Wire pixel position; serpentine reverses the columns of odd rows. */
             uint8_t wcol = col;
-            uint16_t src = (uint16_t)(((uint16_t)row * DISPLAY_W + col) * 3u);
+            uint8_t frow;
+            uint8_t fcol;
+            uint16_t src;
             uint16_t dst;
+#if DISPLAY_ROTATE == 0
+            frow = row;
+            fcol = col;
+#elif DISPLAY_ROTATE == 1
+            frow = col;
+            fcol = (uint8_t)(DISPLAY_W - 1u - row);
+#elif DISPLAY_ROTATE == 2
+            frow = (uint8_t)(DISPLAY_H - 1u - row);
+            fcol = (uint8_t)(DISPLAY_W - 1u - col);
+#else
+            frow = (uint8_t)(DISPLAY_H - 1u - col);
+            fcol = row;
+#endif
+            src = (uint16_t)(((uint16_t)frow * DISPLAY_W + fcol) * 3u);
 #if DISPLAY_SERPENTINE
             if ((row & 1u) != 0u) {
                 wcol = (uint8_t)(DISPLAY_W - 1u - col);

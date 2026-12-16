@@ -83,6 +83,8 @@ static char              txt[GESTURE_BOOT_LEN + 1u]; /* ASCII line in flight (bo
 #ifndef GESTURE_NO_FRAME
 static imu_t             imu;               /* gyro-stabilised gravity (C8) */
 static frame_t           frm;               /* gravity-aligned frame (C8) */
+static int16_t           grav_now[3];       /* latest imu grav (wand frame, 512/g) for gesture_gravity() */
+static bool              grav_ok;           /* grav_now is valid (gyro calibrated) */
 #endif
 #ifndef GESTURE_BRINGUP_SAMPLES
 static trigger_t         trg;               /* motion trigger (module state) */
@@ -349,6 +351,10 @@ static void on_imu(const int16_t a[3], const int16_t g[3], void *ctx)
         } else if (w < -2048) {
             w = -2048;
         }
+        grav_now[0] = io.grav[0];
+        grav_now[1] = io.grav[1];
+        grav_now[2] = io.grav[2];
+        grav_ok = true;
         frame_feed(&frm, &imu, &io, a, g, s);   /* writes s[0..2] = {F, L, U} */
         s[3] = (int16_t)w;
         process(s, a, ctx);
@@ -474,6 +480,7 @@ int8_t gesture_init(uint8_t odr_hz, uint8_t range_g)
 #else
     imu_init(&imu);                     /* gyro bias is measured over the next ~0.85 s: hold the wand still */
     frame_init(&frm);
+    grav_ok = false;                    /* gesture_gravity() stays false until the gyro is calibrated */
     r = mpu6050_init_imu(&board_axes);
 #endif
     if (r != MPU6050_OK) {
@@ -631,5 +638,21 @@ uint8_t gesture_events(void)
     uint8_t e = events;     /* only the main loop writes events, so this read-and-clear cannot lose a bit */
     events = 0u;
     return e;
+}
+
+bool gesture_gravity(int16_t g[3])
+{
+#ifndef GESTURE_NO_FRAME
+    if (!grav_ok) {
+        return false;
+    }
+    g[0] = grav_now[0];
+    g[1] = grav_now[1];
+    g[2] = grav_now[2];
+    return true;
+#else
+    (void)g;
+    return false;
+#endif
 }
 // [END AI-GENERATED]

@@ -691,7 +691,7 @@ which person.
 | firmware/app/main.c | level_feed | Average resting baseline, then low-pass the offset from it (mode 3) | 2026-11-18 | agent |
 | firmware/app/main.c | level_clamp | Clamp a 1/16-pixel coordinate to the matrix | 2026-11-18 | agent |
 | firmware/app/main.c | level_draw | X/Y blob position, Z heat-map size and colour (mode 3) | 2026-11-18 | agent |
-| firmware/hal/pic24/ws2812_pic24.c | ws2812_init | RB15 as low output for WS2812 data | 2026-11-18 | agent |
+| firmware/hal/pic24/ws2812_pic24.c | ws2812_init | RB5 as open-drain low output for WS2812 data (RB15 until 2026-12-15) | 2026-11-18 | agent |
 | firmware/hal/pic24/ws2812_pic24.c | ws2812_show | Send a frame with IPL 7, enforce reset gap | 2026-11-18 | agent |
 | firmware/hal/pic24/ws2812_send.s | _ws2812_send_asm | Cycle-counted WS2812 bit-bang at FCY 16 MHz | 2026-11-18 | agent |
 | firmware/models/gesture_model.h | (header) | Forwards to the synthetic bootstrap model for MPLAB builds | 2026-11-18 | agent |
@@ -758,3 +758,14 @@ which person.
 | firmware/app/main.c | run_gestures (changed) | blank the matrix 2 s after an icon | 2026-12-10 | agent |
 | tools/features_ref.py, c2_proto.py, recorder.py, dataset_tool.py, cut_stream.py, fake_wand.py, synth_dataset.py, train.py, export_model.py | (several, changed) | 4-axis windows, 80 features, proto_ver 2; synthetic W channel | 2026-12-10 | agent |
 | firmware/models/synthetic_bootstrap_model.h | (generated arrays) | 80-feature synthetic placeholder model | 2026-12-10 | agent |
+| firmware/app/main.c | fill_all | Fill the whole framebuffer with one colour (mode 3 LED TEST) | 2026-12-16 | agent |
+| firmware/app/main.c | run_led_test | Mode 3 LED TEST: solid R/G/B/white, then a walking white pixel | 2026-12-16 | agent |
+| firmware/src/display.c | display_render | (changed) DISPLAY_ROTATE: undo the panel's quarter-turn rotation when serialising | 2026-12-16 | agent |
+| firmware/src/gesture.c | gesture_gravity | Return the latest gyro-stabilised gravity estimate (wand frame) | 2026-12-16 | agent |
+| firmware/app/main.c | tilt_angle | Pick the 16-step icon angle from gravity in the matrix plane, with hysteresis | 2026-12-16 | agent |
+| firmware/app/main.c | draw_icon_turned | Draw an icon rotated k x 22.5 degrees with bilinear sampling | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_draw_circle | Circle icon on a fixed 16-pixel ring: head, inner barb, perceptual fade and gap travel round it | 2026-12-16 | agent |
+| firmware/app/main.c | marble_draw | Idle marble: dot rolls downhill with pitch/roll, colour shows how level the board is | 2026-12-16 | agent |
+| firmware/app/main.c | run_gestures | (changed) idle marble when no icon; NONE keeps the marble; icon hold then marble | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_arrow_dir | Upright 45-degree direction of an arrow icon, or -1 | 2026-12-16 | agent |
+| firmware/src/icons.c | icon_arrow8 | Centred hand-drawn arrow bitmap for one of 8 directions | 2026-12-16 | agent |
