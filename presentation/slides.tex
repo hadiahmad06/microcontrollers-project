@@ -1,0 +1,214 @@
+% [AI-GENERATED: Claude Code]
+% Slide deck. Every number and name comes from params.toml via the \param macro.
+% Build with: python3 build.py   (writes build/params.tex, build/members.tex, build/slides.pdf)
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage[T1]{fontenc}
+\usepackage{tikz,booktabs,listings}
+\usetikzlibrary{positioning,arrows.meta,shapes.misc}
+\newif\ifdraft
+
+% ---- look ------------------------------------------------------------------
+\definecolor{ink}{HTML}{1F2933}
+\definecolor{accent}{HTML}{3B5BDB}
+\definecolor{soft}{HTML}{E7ECFB}
+\definecolor{tentc}{HTML}{D9480F}
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{frametitle}{fg=accent}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{itemize item}{fg=accent}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamertemplate{itemize item}[circle]
+\setbeamertemplate{footline}{%
+  \hfill\usebeamerfont{footline}\color{gray}%
+  \ifdraft\textcolor{tentc}{$\dagger$ tentative}\quad\fi
+  \insertframenumber\hspace{1em}\vspace{0.6em}}
+\lstset{basicstyle=\ttfamily\scriptsize,keywordstyle=\color{accent}\bfseries,
+  commentstyle=\color{gray},language=C,frame=single,rulecolor=\color{soft},
+  morekeywords={uint8_t,int8_t,bool}}
+
+% ---- parameters --------------------------------------------------------------
+\makeatletter
+\newcommand{\param}[1]{\@ifundefined{param@#1}{\textcolor{red}{\textbf{??#1??}}}{\@nameuse{param@#1}}}
+\makeatother
+\newcommand{\tent}[1]{\textcolor{tentc}{#1}\textsuperscript{\textcolor{tentc}{$\dagger$}}}
+\input{build/params.tex}
+
+\tikzset{
+  blk/.style={draw=accent,fill=soft,rounded corners=3pt,align=center,font=\small,
+              minimum height=2.6em,inner sep=4pt},
+  stage/.style={blk,minimum width=2.3cm,font=\scriptsize},
+  arr/.style={-{Stealth[length=2.2mm]},thick,draw=ink},
+  lbl/.style={font=\scriptsize,text=gray,midway},
+}
+
+\title{\param{team.title}}
+\subtitle{\param{team.subtitle}}
+\author{\param{members.0.name} \and \param{members.1.name} \and \param{members.2.name} \and \param{members.3.name}}
+\institute{\param{team.course} \quad\textperiodcentered\quad \param{team.group}}
+\date{\param{team.date}}
+
+\begin{document}
+
+% 1 ---------------------------------------------------------------------------
+\begin{frame}
+  \titlepage
+\end{frame}
+
+% 2 ---------------------------------------------------------------------------
+\begin{frame}{Purpose: a wand that understands motion}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \begin{itemize}
+        \item Wave the wand; it recognises \textbf{\param{model.n_classes} gestures} and shows an icon.
+        \item Everything runs \textbf{on the microcontroller}: no PC, no phone.
+        \item Hard part: a neural network on a \param{hw.mcu}\\
+              {\small(\param{hw.mcu_specs})}.
+        \item Users can teach it new gestures on the device.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \textbf{Gestures}
+      \param{model.gestures}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% 3 ---------------------------------------------------------------------------
+\begin{frame}{Hardware}
+  \centering
+  \begin{tikzpicture}[node distance=1.0cm and 1.5cm]
+    \node[blk,text width=3.2cm,minimum height=4.2em] (mcu) {\textbf{\param{hw.mcu}}\\\scriptsize\param{hw.mcu_specs}};
+    \node[blk,left=of mcu,text width=2.6cm] (imu) {\param{hw.imu}\\\scriptsize accel + gyro};
+    \node[blk,right=of mcu,text width=2.4cm] (led) {\param{hw.display}};
+    \node[blk,below=of mcu] (bt) {\param{hw.radio}\\\scriptsize recording only};
+    \node[blk,above=0.8cm of mcu,draw=gray,fill=white] (pwr) {\param{hw.power}};
+    \draw[arr] (imu) -- node[lbl,above,text width=1.4cm,align=center]{\param{hw.imu_bus}} (mcu);
+    \draw[arr] (mcu) -- node[lbl,below,text width=1.6cm,align=center,yshift=-2pt]{\param{hw.display_pin}} (led);
+    \draw[arr] (mcu) -- node[lbl,right]{UART} (bt);
+    \draw[arr,gray] (pwr) -- (mcu);
+  \end{tikzpicture}
+  \vfill
+  {\small IMU sampled at \param{hw.odr_hz} Hz through its FIFO; one gesture = \param{hw.window_samples} samples (\param{hw.window_s} s).}
+\end{frame}
+
+% 4 ---------------------------------------------------------------------------
+\begin{frame}{Software pipeline}
+  \centering
+  \begin{tikzpicture}[node distance=0.45cm and 0.45cm]
+    \node[stage] (fifo) {IMU FIFO\\drain};
+    \node[stage,right=of fifo] (trig) {Trigger\\motion threshold};
+    \node[stage,right=of trig] (cap) {Capture\\\param{hw.window_samples} samples};
+    \node[stage,right=of cap] (frame) {Gravity frame\\\param{model.axes}};
+    \node[stage,below=1.1cm of frame] (feat) {Features\\\param{model.n_features} int16};
+    \node[stage,left=of feat] (mlp) {int8 MLP\\\param{model.arch}};
+    \node[stage,left=of mlp] (knn) {k-NN\\learned gestures};
+    \node[stage,left=of knn] (dec) {Decide\\class + confidence};
+    \node[stage,below=0.9cm of dec,fill=white] (icon) {Icon on\\LED matrix};
+    \draw[arr] (fifo)--(trig); \draw[arr] (trig)--(cap); \draw[arr] (cap)--(frame);
+    \draw[arr] (frame)--(feat); \draw[arr] (feat)--(mlp); \draw[arr] (mlp)--(knn);
+    \draw[arr] (knn)--(dec); \draw[arr] (dec)--(icon);
+  \end{tikzpicture}
+  \vfill
+  {\small Interrupt only sets a flag; the main loop drains. Window keeps \param{hw.pretrigger} samples from before the trigger.}
+\end{frame}
+
+% 5 ---------------------------------------------------------------------------
+\begin{frame}{What goes beyond the labs}
+  \begin{itemize}
+    \item \textbf{Integer-only neural network}: int8 weights, no float, no FPU, fits in flash.
+    \item \textbf{Bit-exact with Python}: the C code and the Python reference give the same answer
+          (\param{results.float_int_agree}\,\% float/int agreement on the test set).
+    \item \textbf{Gravity-aligned frame}: gestures look the same whichever way you face;
+          gyro rate about the tip separates twist from noise.
+    \item \textbf{On-device learning}: \param{model.learn_slots} stored as nearest-neighbour templates.
+    \item \textbf{Own training pipeline}: record over Bluetooth $\to$ label $\to$ train $\to$ export a C header.
+  \end{itemize}
+  \vfill
+  {\small Data structures: pre-trigger ring buffer, one locked capture window, template table with CRC.}
+\end{frame}
+
+% 6 ---------------------------------------------------------------------------
+\begin{frame}[fragile]{Reusable library: \texttt{\param{api.header}}}
+  \begin{columns}[T]
+    \begin{column}{0.60\textwidth}
+      \scriptsize
+      \begin{tabular}{@{}p{0.42\linewidth}p{0.56\linewidth}@{}}
+        \toprule
+        \param{api.functions}
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+#include "gesture.h"
+
+gesture_init(100, 4);
+gesture_set_trigger(250);   /* mg */
+gesture_set_reject(64);
+
+for (;;) {
+  if (gesture_poll()) {
+    uint8_t c;
+    int8_t g = gesture_classify(&c);
+    if (g > 0) icon_show(g);
+  }
+}
+\end{lstlisting}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% 7 ---------------------------------------------------------------------------
+\begin{frame}{Results}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{center}
+        {\Huge\bfseries\param{results.acc_test}\,\%}\\[2pt]
+        {\small test accuracy on the PIC24 integer path}\\
+        {\scriptsize 95\,\% CI \param{results.acc_ci}\,\%, n = \param{results.n_test} of \param{results.n_windows} windows}
+      \end{center}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small
+      \begin{tabular}{@{}lp{0.68\linewidth}@{}}
+        Best      & \param{results.best_classes} \\
+        Weakest   & \param{results.worst_classes} \\
+        Rejected  & \param{results.reject_rate}\,\% of real gestures \\
+        Latency   & \param{results.latency_ms} ms \\
+        Flash/RAM & \param{results.flash_kb} KB / \param{results.ram_b} B \\
+        Live demo & \param{results.live_demo_acc} \\
+      \end{tabular}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% 8.. one per member ------------------------------------------------------------
+\input{build/members.tex}
+
+% shortfalls ----------------------------------------------------------------------
+\begin{frame}{Shortfalls and known issues}
+  \param{shortfalls.items}
+\end{frame}
+
+% AI disclosure (course rule) -----------------------------------------------------
+\begin{frame}{What we wrote, what AI wrote}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \textbf{Team}\\[2pt]\small\param{ai.human_parts}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{AI-assisted (\param{ai.tool})}\\[2pt]\small\param{ai.ai_parts}
+    \end{column}
+  \end{columns}
+  \vfill
+  {\small Every AI-written block is marked in the source and listed in \texttt{\param{ai.log_file}}.}
+\end{frame}
+
+% questions -------------------------------------------------------------------------
+\begin{frame}
+  \centering\Huge\bfseries\color{accent} Questions?
+\end{frame}
+
+\end{document}
+% [END AI-GENERATED]
