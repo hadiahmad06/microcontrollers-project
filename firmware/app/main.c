@@ -35,7 +35,7 @@
 #include "display.h"
 
 #ifndef APP_MODE
-#define APP_MODE 0
+#define APP_MODE 1
 #endif
 
 #if (APP_MODE == 0) || (APP_MODE == 1)
