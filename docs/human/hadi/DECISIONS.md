@@ -181,3 +181,18 @@ This file is append-only. See AGENTS.md §4.
 - Statement: "i want to keep training. and actually fix the twist issue. this gated workaround is buns"
 - Context: replaces the twist gate with the option offered the same day: a 4th window axis W (gyro rate about the tip) as a model input. All recordings must be redone (CONTRACTS C1.3 note, C8).
 - Supersedes: 2026-12-10 "Twist gate instead of a 4th gyro axis"
+
+## 2026-12-15: WS2812 data moved to RB6, open-drain
+- Statement: "Move it to RB6" (then "Overrule" for CONTRACTS C6.1/C6.3)
+- Context: 3.3 V data from RB15 did not clear the 5 V matrix's VIH. Data now on RB6 (pin 15, 5 V tolerant), open-drain with a 1 kOhm pull-up to the matrix 5 V; firmware changed in ws2812_send.s and ws2812_pic24.c.
+- Supersedes: 2026-12-02 matrix on the 3.3 V rail with data straight from RB15 (CONTRACTS C6.3)
+
+## 2026-12-15: WS2812 data on RB5 (pin 14) instead of RB6
+- Statement: "wait can we do another pin? pin 14"
+- Context: same open-drain wiring (1 kOhm pull-up to the matrix 5 V), on RB5 (pin 14, 5 V tolerant, PGED3/ASDA1 unused). CONTRACTS C6.1/C6.3 updated in place; the RB6 text was never committed.
+- Supersedes: 2026-12-15 "WS2812 data moved to RB6, open-drain"
+
+## 2026-12-15: DISPLAY_CAP back to 32
+- Statement: "Yes, set cap to 32"
+- Context: the matrix's "red tint" was the salmon (THRUST) and magenta (CIRCLE_CCW) icons, which are meant to look pink; after a bench test at 64, cap set to 32. Matches CONTRACTS C6.3.
+- Supersedes: 2026-12-10 "Icon blanks after 2 s, DISPLAY_CAP halved" (cap part only; the 2 s blank stays)

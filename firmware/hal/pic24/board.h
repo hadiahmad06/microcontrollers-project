@@ -9,7 +9,7 @@
  * docs/agent/hadi/proposals/C6a_sensor_io.md section 3.
  *
  * Pin map (C6.1): RB7/INT0 = MPU6050 INT (FIFO overflow), RB8/RB9 = I2C1 SCL/SDA, RB12/RP12 = spare,
- * RB13/RP13 = U1TX, RB14/RP14 = U1RX, RB4 = debug pin. RB15 (WS2812) is untouched here.
+ * RB13/RP13 = U1TX, RB14/RP14 = U1RX, RB4 = debug pin. RB5 (WS2812) is untouched here.
  */
 #ifndef BOARD_H
 #define BOARD_H

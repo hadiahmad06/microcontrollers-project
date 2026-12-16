@@ -1,7 +1,8 @@
 // [AI-GENERATED: Claude Code]
 /**
  * @file ws2812_pic24.h
- * @brief WS2812 output on RB15 (pin 26) for the 8x8 matrix. DEBUG version (docs/agent/hadi/TODO.md T-2):
+ * @brief WS2812 output on RB5 (pin 14) for the 8x8 matrix, open-drain with a 1 kOhm pull-up to the
+ *        matrix 5 V (level shift: RB5 is 5 V tolerant). DEBUG version (docs/agent/hadi/TODO.md T-2):
  *        masks interrupts for the whole frame (~2 ms for 192 bytes) instead of the C6.3 4-LED chunks.
  */
 #ifndef WS2812_PIC24_H
@@ -11,7 +12,7 @@
 #include <stdint.h>
 
 /**
- * Make RB15 a low output (idle level of the WS2812 data line).
+ * Make RB5 an open-drain output driven low (idle level of the WS2812 data line).
  * Call once after board_init().
  */
 void ws2812_init(void);

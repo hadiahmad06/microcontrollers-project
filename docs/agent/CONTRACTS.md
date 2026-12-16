@@ -299,8 +299,11 @@ except C6.4 (open).
 | 23 (RB12, RP12) | spare (was LIS3DH INT2 until 2026-11-18) |
 | 24 (RB13, RP13) | UART1 TX |
 | 25 (RB14, RP14) | UART1 RX |
-| 26 (RB15) | WS2812 data |
-| 2, 3, 6, 7, 9, 10, 12, 14, 15, 21, 22 | spare (see C6a §3.7 and C6b §7 for bulb candidates) |
+| 14 (RB5) | WS2812 data (open-drain, 1 kΩ pull-up to the matrix 5 V) |
+| 2, 3, 6, 7, 9, 10, 12, 15, 21, 22, 26 | spare (see C6a §3.7 and C6b §7 for bulb candidates) |
+
+- WS2812 data pin: Decided: 2026-12-15 by Hadi. Not contested.
+  - Previously: "26 (RB15) | WS2812 data" and pin 14 spare (layout (a), B1). Overruled 2026-12-15 by Hadi.
 
 ### C6.2 Interrupt priorities (B9)
 UART1 RX = 6, INT0 (MPU6050 FIFO overflow) = 5, timers = 3, everything else ≤ 2. **Nothing at 7.**
@@ -317,10 +320,12 @@ Every ISR only sets flags or moves bytes, budget ≈ 15 µs each, 40 µs total f
   (6) no flash write during a show, an IR frame or a capture window. (7) ≥ 300 µs low after the last chunk.
 - **Brightness:** compile-time per-channel cap 32 plus a software limiter on Σ(R+G+B) so the estimated draw stays
   ≤ 300 mA.
-- **Hardware:** the matrix runs from the **3.3 V** rail, data straight from RB15 through ≈ 330 Ω (no level shifter);
-  500 to 1000 µF across the matrix supply. 3.3 V is below the old WS2812B's tested supply range (4.5 to 5.5 V,
-  C6b), so colours may be dimmer, but DIN now clears VIH (0.7 × 3.3 V = 2.3 V).
-  - Decided: 2026-12-02 by Hadi (overrule; bench: the 5 V matrix froze and showed noise with 3.3 V data). Not contested.
+  - Decided: 2026-12-15 by Hadi (cap back to 32 after a 2026-12-10 drop to 16 that was never written here). Not contested.
+- **Hardware:** WS2812 data on **RB5 (pin 14)**, open-drain (`ODCBbits.ODB5 = 1`), with a **1 kΩ pull-up to the
+  matrix 5 V supply**: LAT = 1 releases the line to ≈ 4.5 V, LAT = 0 pulls it low. RB5 is one of the 5.5 V tolerant
+  pins (PORTB<11:5>); pin 14 is also PGED3/ASDA1, both unused (ICS = PGx1, I2C1SEL = 1). 500 to 1000 µF across the matrix supply.
+  - Decided: 2026-12-15 by Hadi (overrule; bench: 3.3 V push-pull data from RB15 did not clear VIH of the matrix on 5 V). Not contested.
+  - Previously: "the matrix runs from the **3.3 V** rail, data straight from RB15 through ≈ 330 Ω (no level shifter); 500 to 1000 µF across the matrix supply. 3.3 V is below the old WS2812B's tested supply range (4.5 to 5.5 V, C6b), so colours may be dimmer, but DIN now clears VIH (0.7 × 3.3 V = 2.3 V)." (2026-12-02, Hadi). Overruled 2026-12-15 by Hadi.
   - Previously: "74AHCT125-class level shifter, ≈ 330 Ω series resistor, 500 to 1000 µF across the matrix supply; prefer a separate 5 V supply with common ground (BENCH C-12, C-13)." (C6 contract, Hadi). Overruled 2026-12-02 by Hadi.
 - **Part variant:** compile-time `WS2812_T1L_CYCLES` = 9 (old WS2812B) or 10 (V5); use 9 and a ≥ 300 µs reset
   until the part is known (BENCH C-11).
